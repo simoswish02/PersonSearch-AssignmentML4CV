@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# PRW dataset downloaded by the EDA notebook (~2.7 GB, kagglehub cache layout)
+prw_data/
+
+# VS Code workspace settings, local to this machine
+.vscode/
+
+# Kaggle downloads the executed notebook under its own slug; the deliverable is
+# the numbered copy, replaced by hand after each run.
+04-personsearch-pipeline*.ipynb
+
+# Working notes and extended documentation, not part of the submission
+CLAUDE.md
+docs/
