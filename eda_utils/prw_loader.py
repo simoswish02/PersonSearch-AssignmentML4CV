@@ -23,6 +23,15 @@ from PIL import Image
 # the frame went through.
 ANNOTATION_KEYS = ("box_new", "anno_file", "anno_previous")
 
+# Spellings under which a split index file could name each role. The list
+# is matched ignoring case, so that a validation index is recognised whether
+# it is called frame_val.mat, frame_valid.mat or frame_validation.mat.
+SPLIT_ALIASES = {
+    "train": ("train", "training"),
+    "val":   ("val", "valid", "validation", "dev"),
+    "test":  ("test", "testing"),
+}
+
 _FRAME_NAME_RE = re.compile(r"^c(\d+)s(\d+)_(\d+)")
 
 
@@ -184,42 +193,74 @@ def inspect_mat_file(path):
 def list_split_files(root):
     """List every frame_*.mat split file present at the dataset root.
 
+    The match ignores case, so that FRAME_Val.mat is found as well.
+
     Returns
     -------
     list of str
-        File names, sorted. Reading them from disk, instead of assuming
-        which splits exist, is how the notebook finds out whether a
-        validation split is shipped at all.
+        File names, sorted.
     """
     return sorted(f for f in os.listdir(root)
-                  if f.startswith("frame_") and f.endswith(".mat"))
+                  if f.lower().startswith("frame_") and f.lower().endswith(".mat"))
 
 
-def load_split_frames(root, split):
-    """Load the frame list of one split from frame_{split}.mat.
+def _load_frame_list(path):
+    """Read the frame names stored in one split index file.
 
-    Parameters
-    ----------
-    root : str
-        Dataset root.
-    split : str
-        Split name, for instance train, val or test.
+    The file is expected to hold a single variable, a cell array of frame
+    names. A file holding more than one variable is rejected rather than
+    read partially, because a second variable could be a second split.
+    """
+    mat = scipy.io.loadmat(path)
+    keys = [k for k in mat.keys() if not k.startswith("__")]
+    if len(keys) != 1:
+        raise ValueError(f"{os.path.basename(path)} holds {len(keys)} "
+                         f"variables, expected one: {keys}")
+    names = []
+    for item in mat[keys[0]].flatten():
+        names.append(str(item[0]) if isinstance(item, np.ndarray) else str(item))
+    return names
+
+
+def load_split_index(root):
+    """Load every split index file at the root, whatever its split name.
 
     Returns
     -------
-    list of str or None
-        Frame names without extension, for instance c1s1_001051, or None
-        when the split file does not exist.
+    dict of {str: list of str}
+        Split name, as written in the file name between frame_ and .mat,
+        to the frame names it lists, without extension.
     """
-    path = os.path.join(root, f"frame_{split}.mat")
-    if not os.path.exists(path):
-        return None
-    mat = scipy.io.loadmat(path)
-    key = [k for k in mat.keys() if not k.startswith("__")][0]
-    names = []
-    for item in mat[key].flatten():
-        names.append(str(item[0]) if isinstance(item, np.ndarray) else str(item))
-    return names
+    return {f[len("frame_"):-len(".mat")]:
+            _load_frame_list(os.path.join(root, f))
+            for f in list_split_files(root)}
+
+
+def match_split(split_names, role):
+    """Find the shipped split that plays a given role.
+
+    Parameters
+    ----------
+    split_names : iterable of str
+        Split names as returned by load_split_index.
+    role : str
+        One of train, val, test.
+
+    Returns
+    -------
+    str or None
+        The split name whose spelling is one of the aliases of the role,
+        ignoring case, or None when no shipped split matches.
+
+    Raises
+    ------
+    ValueError
+        When two shipped splits match the same role.
+    """
+    hits = [n for n in split_names if n.lower() in SPLIT_ALIASES[role]]
+    if len(hits) > 1:
+        raise ValueError(f"more than one split file matches {role}: {hits}")
+    return hits[0] if hits else None
 
 
 def load_id_list(root, split):
@@ -363,25 +404,21 @@ def load_query_info(root):
 def list_query_crops(root):
     """Inventory the crops already extracted in query_box/.
 
-    File names follow {pid}_{frame}.jpg. Image sizes are read from the
-    JPEG header, the pixels are never decoded.
+    File names follow {pid}_{frame}.jpg, so the identity and the source
+    frame of each crop are read off the name.
 
     Returns
     -------
     pd.DataFrame
-        One row per crop: pid, frame, crop_w, crop_h, filename.
+        One row per crop: pid, frame, filename.
     """
     qdir = os.path.join(root, "query_box")
     rows = []
     for fname in sorted(os.listdir(qdir)):
         if not fname.lower().endswith(".jpg"):
             continue
-        stem = fname[:-4]
-        pid_str, _, frame = stem.partition("_")
-        with Image.open(os.path.join(qdir, fname)) as img:
-            cw, ch = img.size
-        rows.append({"pid": int(pid_str), "frame": frame,
-                     "crop_w": cw, "crop_h": ch, "filename": fname})
+        pid_str, _, frame = fname[:-4].partition("_")
+        rows.append({"pid": int(pid_str), "frame": frame, "filename": fname})
     return pd.DataFrame(rows)
 
 
@@ -431,7 +468,8 @@ def build_boxes_dataframe(root, frame_names, split_name, image_sizes=None):
         frame_idx, anno_key, pid, is_labeled, the raw geometry (x_raw,
         y_raw, w_raw, h_raw), the clipped geometry (x1, y1, x2, y2, w, h,
         area, aspect), the normalised centre (cx_norm, cy_norm), the image
-        size (img_w, img_h) and the flag touches_border.
+        size (img_w, img_h) and the flag touches_border, true when the raw
+        box extends beyond the image on at least one side.
     """
     if image_sizes is None:
         image_sizes = get_image_sizes(root, frame_names)
@@ -444,12 +482,13 @@ def build_boxes_dataframe(root, frame_names, split_name, image_sizes=None):
         meta = parse_frame_name(name)
         boxes, anno_key = load_frame_annotations(root, name)
         for pid, x, y, w, h in boxes:
-            # Clip to the image: the origin cannot be negative and the
-            # opposite corner cannot fall outside the frame.
+            # Clip both corners to the image. The far corner is computed
+            # from the raw origin, so that a box starting left of the image
+            # loses the part outside it instead of being shifted inwards.
             x1 = max(0.0, x)
             y1 = max(0.0, y)
-            x2 = min(float(W), x1 + w)
-            y2 = min(float(H), y1 + h)
+            x2 = min(float(W), x + w)
+            y2 = min(float(H), y + h)
             cw, ch = x2 - x1, y2 - y1
             rows.append({
                 "frame": name, "split": split_name,

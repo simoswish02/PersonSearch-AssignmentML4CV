@@ -7,14 +7,12 @@ state, and the functions that sample take an explicit seed, so that the same
 call always gives the same numbers.
 """
 
-import os
+from itertools import combinations
 
 import numpy as np
 import pandas as pd
-from PIL import Image
-from scipy.ndimage import laplace
 
-from eda_utils.prw_loader import parse_frame_name
+from eda_utils.prw_loader import ANNOTATION_KEYS
 
 
 # --- Split summaries and comparison with the official table -----------------
@@ -126,6 +124,57 @@ def annotation_key_impact(df):
             "boxes_seen": len(g) - len(legacy),
         })
     return pd.DataFrame(rows).sort_values("split").reset_index(drop=True)
+
+
+def annotation_key_combinations(boxes, reference):
+    """Box and identity counts for every subset of annotation keys read.
+
+    A parser that knows only some of the three keys treats the files
+    stored under the other ones as empty. Recomputing the counts for each
+    such parser, and putting the reference table on top, shows which
+    reading the reference was produced with. Every subset contains
+    box_new, the key used by almost every file.
+
+    Parameters
+    ----------
+    boxes : dict of {split_name: pd.DataFrame}
+        Per box tables carrying the anno_key column.
+    reference : dict of {split_name: dict}
+        Reference counts per split, with keys pedestrians, with_id,
+        without_id and identities.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row for the reference and one per subset of keys, columns
+        (split, metric), plus a final column saying whether the three box
+        counts of every split equal the reference.
+    """
+    metrics = ("pedestrians", "with_id", "without_id", "identities")
+    legacy = [k for k in ANNOTATION_KEYS if k != "box_new"]
+    subsets = [("box_new",) + c for r in range(len(legacy) + 1)
+               for c in combinations(legacy, r)]
+
+    rows = {"reference": {(s, m): reference[s][m]
+                          for s in boxes for m in metrics}}
+    for keys in subsets:
+        row = {}
+        for split, df in boxes.items():
+            d = df[df["anno_key"].isin(keys)]
+            row[(split, "pedestrians")] = len(d)
+            row[(split, "with_id")] = int(d["is_labeled"].sum())
+            row[(split, "without_id")] = int((~d["is_labeled"]).sum())
+            row[(split, "identities")] = d.loc[d["is_labeled"], "pid"].nunique()
+        rows[" + ".join(keys)] = row
+
+    out = pd.DataFrame.from_dict(rows, orient="index")
+    out.columns = pd.MultiIndex.from_tuples(out.columns)
+    box_cols = [(s, m) for s in boxes for m in metrics[:3]]
+    ref = out.loc["reference", box_cols]
+    out[("all splits", "box counts match")] = [
+        bool((out.loc[i, box_cols] == ref).all()) for i in out.index]
+    out.index.name = "keys read"
+    return out
 
 
 # --- Identity and camera statistics -----------------------------------------
@@ -240,25 +289,57 @@ def pairwise_iou_stats(df):
 # --- Temporal and sequence structure ----------------------------------------
 
 def temporal_stats(df):
-    """Frame index statistics of each camera and sequence.
+    """Frame index statistics of each camera and segment.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Any table with one or more rows per frame and the columns frame,
+        cam, seq and frame_idx. When a split column is present too, the
+        frames of each segment are also counted per split.
 
     Returns
     -------
     pd.DataFrame
         One row per (cam, seq): n_frames, idx_min, idx_max and the median
-        gap between consecutive annotated frame indices.
+        gap between consecutive annotated frame indices. With a split
+        column, also n_train, n_test and train_first, which is true when
+        every train frame of the segment comes before every test frame.
     """
-    frames = df.drop_duplicates("frame")[["cam", "seq", "frame_idx"]].dropna()
+    cols = ["cam", "seq", "frame_idx"] + (["split"] if "split" in df else [])
+    frames = df.drop_duplicates("frame")[cols].dropna(subset=cols[:3])
     rows = []
     for (cam, seq), g in frames.groupby(["cam", "seq"]):
         idx = np.sort(g["frame_idx"].to_numpy())
         gaps = np.diff(idx)
-        rows.append({
+        row = {
             "cam": int(cam), "seq": int(seq), "n_frames": len(idx),
             "idx_min": int(idx.min()), "idx_max": int(idx.max()),
             "median_gap": float(np.median(gaps)) if len(gaps) else np.nan,
-        })
+        }
+        if "split" in g:
+            tr = g.loc[g["split"] == "train", "frame_idx"]
+            te = g.loc[g["split"] == "test", "frame_idx"]
+            row["n_train"], row["n_test"] = len(tr), len(te)
+            row["train_first"] = bool(len(tr) == 0 or len(te) == 0 or
+                                      tr.max() < te.min())
+        rows.append(row)
     return pd.DataFrame(rows).sort_values(["cam", "seq"]).reset_index(drop=True)
+
+
+def frame_gaps(df):
+    """Gaps between consecutive annotated frame indices of every segment.
+
+    Returns
+    -------
+    pd.Series
+        One value per pair of consecutive annotated frames of the same
+        camera and segment, in frame indices.
+    """
+    frames = df.drop_duplicates("frame")[["cam", "seq", "frame_idx"]].dropna()
+    gaps = [np.diff(np.sort(g["frame_idx"].to_numpy()))
+            for _, g in frames.groupby(["cam", "seq"])]
+    return pd.Series(np.concatenate(gaps), name="gap")
 
 
 def track_lengths(df, gap_factor=2.0):
@@ -295,53 +376,77 @@ def track_lengths(df, gap_factor=2.0):
     return pd.DataFrame(rows)
 
 
-# --- Image level quality ----------------------------------------------------
+def holdout_leakage(df, holdout_frac=0.1, mode="tail", seed=42,
+                    gap_factor=2.0):
+    """How many held out boxes keep a near copy among the training frames.
 
-def image_quality_stats(root, frame_names, sample_size=300, seed=42):
-    """Brightness and sharpness statistics on a seeded sample of frames.
-
-    Sharpness is measured as the variance of the Laplacian of the grey
-    level image, a standard focus measure: the blurrier the frame, the
-    smaller the value.
+    A fraction of the frames of df is held out, as a validation split
+    would be, and every labelled box of the held out frames is checked
+    against the frames that stay in training. A box counts as a near
+    duplicate when the same identity appears in a training frame of the
+    same camera and segment at most gap_factor times the median gap of
+    that segment away, that is, within the same track.
 
     Parameters
     ----------
-    root : str
-        Dataset root, frames are read from root/frames.
-    frame_names : list of str
-        Population the sample is drawn from.
-    sample_size : int
-        Number of frames actually decoded, without replacement.
+    df : pd.DataFrame
+        Per box table of the frames to split.
+    holdout_frac : float
+        Share of the frames held out.
+    mode : str
+        random draws the held out frames uniformly, with the given seed.
+        tail holds out the last holdout_frac of the frames of every camera
+        and segment, in frame index order.
     seed : int
-        Seed of the random generator, for reproducibility.
+        Seed of the random generator, used by mode random only.
+    gap_factor : float
+        Same meaning as in track_lengths.
 
     Returns
     -------
-    pd.DataFrame
-        One row per sampled frame: frame, cam, brightness_mean,
-        brightness_std, laplacian_var.
+    dict
+        held_out_frames, held_out_boxes (labelled ones), the percentage of
+        held out boxes whose identity is also in training, the percentage
+        that are near duplicates of a training box, the number of held out
+        identities and how many of them never appear in training.
     """
-    rng = np.random.default_rng(seed)
-    names = list(frame_names)
-    if len(names) > sample_size:
-        names = [names[i] for i in rng.choice(len(names), sample_size,
-                                              replace=False)]
-    rows = []
-    for name in names:
-        path = os.path.join(root, "frames", name + ".jpg")
-        try:
-            with Image.open(path) as img:
-                gray = np.asarray(img.convert("L"), dtype=np.float64)
-        except OSError:
-            continue
-        rows.append({
-            "frame": name,
-            "cam": parse_frame_name(name)["cam"],
-            "brightness_mean": float(gray.mean()),
-            "brightness_std": float(gray.std()),
-            "laplacian_var": float(laplace(gray).var()),
-        })
-    return pd.DataFrame(rows)
+    frames = df.drop_duplicates("frame")[["frame", "cam", "seq", "frame_idx"]]
+    if mode == "random":
+        rng = np.random.default_rng(seed)
+        draw = rng.random(len(frames)) < holdout_frac
+        held = set(frames["frame"].to_numpy()[draw])
+    elif mode == "tail":
+        held = set()
+        for _, g in frames.groupby(["cam", "seq"]):
+            n = int(round(len(g) * holdout_frac))
+            if n:
+                held |= set(g.sort_values("frame_idx")["frame"].iloc[-n:])
+    else:
+        raise ValueError(f"unknown mode {mode!r}, expected random or tail")
+
+    seq_gap = temporal_stats(df).set_index(["cam", "seq"])["median_gap"]
+    labeled = df[df["is_labeled"]]
+    train = labeled[~labeled["frame"].isin(held)]
+    val = labeled[labeled["frame"].isin(held)]
+    train_idx = {k: np.sort(g["frame_idx"].unique())
+                 for k, g in train.groupby(["pid", "cam", "seq"])}
+
+    near = 0
+    for b in val.itertuples(index=False):
+        idx = train_idx.get((b.pid, b.cam, b.seq))
+        if idx is not None and (np.abs(idx - b.frame_idx).min()
+                                <= gap_factor * seq_gap[(b.cam, b.seq)]):
+            near += 1
+    ids_val, ids_train = set(val["pid"]), set(train["pid"])
+    return {
+        "mode": mode,
+        "held_out_frames": len(held),
+        "held_out_boxes": len(val),
+        "identity_in_train_pct": round(val["pid"].isin(ids_train).mean() * 100, 1),
+        "near_duplicate_pct": round(near / max(len(val), 1) * 100, 1),
+        "held_out_identities": len(ids_val),
+        "unseen_identities": len(ids_val - ids_train),
+    }
 
 
 # --- Query set properties ---------------------------------------------------

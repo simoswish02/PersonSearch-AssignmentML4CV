@@ -176,19 +176,6 @@ def plot_spatial_heatmap(df, per_camera=False, bins=60):
     return fig
 
 
-def plot_height_vs_y(df, gridsize=50):
-    """Box height against vertical position, the signature of perspective."""
-    fig, ax = plt.subplots(figsize=(8, 5))
-    hb = ax.hexbin(df["cy_norm"], df["h"], gridsize=gridsize,
-                   cmap=SEQUENTIAL_CMAP, mincnt=1)
-    ax.set_xlabel("Normalised centre y (0 = top of the image)")
-    ax.set_ylabel("Box height [px]")
-    fig.colorbar(hb, ax=ax, label="Boxes")
-    _style(ax)
-    fig.tight_layout()
-    return fig
-
-
 # --- Crowding and occlusion -------------------------------------------------
 
 def plot_crowding(crowd_df):
@@ -314,26 +301,6 @@ def plot_temporal_timeline(df, cam, seq, max_ids=30):
     ax.set_title(f"Camera {cam}, sequence {seq}, top {len(top)} identities",
                  fontsize=10, color=_INK)
     _style(ax)
-    fig.tight_layout()
-    return fig
-
-
-# --- Image quality ----------------------------------------------------------
-
-def plot_image_quality(quality_df):
-    """Per camera boxplots of brightness and sharpness."""
-    cams = sorted(quality_df["cam"].dropna().unique())
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 4.5))
-    for ax, col, label in ((ax1, "brightness_mean", "Mean grey level"),
-                           (ax2, "laplacian_var", "Laplacian variance (sharpness)")):
-        data = [quality_df.loc[quality_df["cam"] == c, col] for c in cams]
-        bp = ax.boxplot(data, tick_labels=[f"c{int(c)}" for c in cams],
-                        patch_artist=True, medianprops={"color": _INK})
-        for patch, c in zip(bp["boxes"], cams):
-            patch.set_facecolor(CAMERA_COLORS[int(c)])
-            patch.set_alpha(0.75)
-        ax.set_ylabel(label)
-        _style(ax)
     fig.tight_layout()
     return fig
 
