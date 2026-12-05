@@ -17,9 +17,7 @@ notebook still runs end to end and simply retrains everything in the session.
 One rule governs everything below. Selection happens on the validation split
 and nowhere else: train_model checkpoints on validation mAP, and every phase
 winner is an argmax over validation. The test split is read once, by the
-notebook, after the last selection has been made. A previous version of this
-study evaluated on the test set every five epochs and kept the best checkpoint
-by test mAP, which quietly turned the reported numbers into training results.
+notebook, after the last selection has been made.
 """
 
 import contextlib
@@ -269,10 +267,8 @@ def ensure_weights(run_name, verbose=True):
 def build_loss_and_miner(loss_type, num_classes, embedding_dim):
     """Return the loss, its optional miner and its optional own optimiser.
 
-    Every loss the phases can ask for is implemented here. A previous version
-    of this study called for a loss that its own build function did not know
-    about, so a clean run raised on the last phase and one published result
-    could not be reproduced by the code that shipped with it.
+    Every loss the phases can ask for is implemented here; any other name
+    raises a ValueError.
 
     ArcFace is the odd one out: it owns a weight matrix over the training
     identities, so it needs an optimiser of its own. That optimiser is stepped
@@ -333,9 +329,7 @@ def train_one_epoch(model, loader, loss_fn, miner, optimiser, scheduler,
     label -1 and are dropped from the batch. On PRW those are the ambiguous
     boxes, which no metric loss can use: a loss that compares embeddings needs
     to know which pairs are positive, and an unknown identity provides no such
-    information. An earlier version of this study claimed these crops were kept
-    as negatives; they never were, and the claim has been removed rather than
-    the behaviour changed.
+    information. They still serve as gallery distractors at evaluation time.
     """
     model.train()
     running, seen = 0.0, 0

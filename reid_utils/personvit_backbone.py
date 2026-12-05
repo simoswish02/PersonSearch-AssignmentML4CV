@@ -13,8 +13,11 @@ Provenance, in order:
     Re-ID adaptation, TransReID   He et al., ICCV 2021, damo-cv/TransReID
     PersonViT                     Hu et al., 2024, arXiv:2408.05398,
                                   hustvl/PersonViT, Apache-2.0
-    file taken from               github.com/simoswish02/PersonViT,
+    file taken from               github.com/hustvl/PersonViT, commit
+                                  4573df5fd2bd725b542aa1f62a8ffde85f5a5b2b,
                                   transreid_pytorch/model/backbones/vit_pytorch.py
+
+    https://github.com/hustvl/PersonViT/blob/4573df5fd2bd725b542aa1f62a8ffde85f5a5b2b/transreid_pytorch/model/backbones/vit_pytorch.py
 
 One thing was removed, and it touches no state dict key, so every released and
 locally trained checkpoint still loads with strict=True: the

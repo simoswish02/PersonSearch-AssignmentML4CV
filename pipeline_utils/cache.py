@@ -12,9 +12,9 @@ manifest is hashed, and the hash goes in the file name. Two consequences
 follow, and they are the whole point:
 
 - reading back an artefact whose manifest has changed is impossible, because
-  the changed manifest addresses a different file that does not exist yet. The
-  previous version of this pipeline keyed its cache on the file name alone, so
-  swapping the checkpoint and re-running quietly reused the old features;
+  the changed manifest addresses a different file that does not exist yet, so
+  swapping the checkpoint and re-running can never quietly reuse stale
+  features;
 - the manifest travels with the artefact, so an unfamiliar file in the store
   can always be explained.
 

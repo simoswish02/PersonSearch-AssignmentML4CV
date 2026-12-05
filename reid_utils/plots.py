@@ -66,54 +66,6 @@ def show_crops(index, crop_dir, n=10, title='Training crops'):
     return fig
 
 
-def plot_split(split):
-    """Four views of the validation split, so its shape is on the record.
-
-    The panels answer the questions a reader should ask of a reconstructed
-    split: how many queries each identity contributes, how many positives each
-    query can find, how many cameras an identity was seen by, and what the
-    gallery is made of.
-    """
-    fig, axes = plt.subplots(1, 4, figsize=(16, 4.0))
-
-    per_identity = split.query_index.groupby('pid').size()
-    axes[0].hist(per_identity, bins=range(1, per_identity.max() + 2),
-                 color=PALETTE[0], zorder=3)
-    axes[0].set_xlabel('queries per identity')
-    axes[0].set_ylabel('identities')
-
-    gallery = split.gallery_index
-    positives = [int((gallery['pid'] == p).sum()) - 1
-                 for p in split.query_index['pid']]
-    axes[1].hist(positives, bins=20, color=PALETTE[1], zorder=3)
-    axes[1].set_xlabel('gallery crops sharing the query identity')
-    axes[1].set_ylabel('queries')
-
-    cameras = split.query_index.groupby('pid')['cam'].nunique()
-    axes[2].hist(cameras, bins=range(1, cameras.max() + 2), color=PALETTE[2],
-                 zorder=3)
-    axes[2].set_xlabel('cameras per query identity')
-    axes[2].set_ylabel('identities')
-
-    query_ids = set(split.query_ids)
-    composition = [
-        int(gallery['pid'].isin(query_ids).sum()),
-        int(((gallery['pid'] > 0) & ~gallery['pid'].isin(query_ids)).sum()),
-        int((gallery['pid'] == -2).sum())]
-    axes[3].bar(range(3), composition,
-                color=[PALETTE[1], PALETTE[0], PALETTE[3]], zorder=3)
-    axes[3].set_xticks(range(3), ['query\nidentities', 'other\nidentities',
-                                  'ambiguous'], fontsize=9)
-    axes[3].set_ylabel('gallery crops')
-    _label_bars(axes[3], range(3), composition, '%d')
-
-    for ax in axes:
-        _style(ax)
-    fig.suptitle('The reconstructed validation split')
-    fig.tight_layout()
-    return fig
-
-
 # --- Experiment figures -----------------------------------------------------
 
 def plot_training_curves(run_names, labels=None, title='Training'):
@@ -216,6 +168,34 @@ def plot_quality_vs_cost(results, metric='mAP', label='mAP [%]'):
     return fig
 
 
+def plot_val_test(comparison, title='Validation against test'):
+    """Validation and test mAP of each run, side by side.
+
+    comparison is the table experiment.val_test_comparison returns. The bars
+    show at a glance whether the ordering found on validation survives on the
+    much larger test gallery, and how much easier validation is.
+    """
+    names = list(comparison.index)
+    positions = np.arange(len(names))
+    width = 0.4
+
+    fig, ax = plt.subplots(figsize=(max(8, len(names) * 1.3), 4.8))
+    for i, (column, label) in enumerate((('val mAP (%)', 'validation mAP'),
+                                         ('test mAP (%)', 'test mAP'))):
+        values = comparison[column].values
+        offset = positions + (i - 0.5) * width
+        ax.bar(offset, values, width, label=label, color=PALETTE[i], zorder=3)
+        _label_bars(ax, offset, values, '%.1f')
+
+    ax.set_xticks(positions, names, rotation=20, ha='right')
+    ax.set_ylabel('mAP [%]')
+    ax.legend(frameon=False, fontsize=9)
+    _style(ax)
+    ax.set_title(title)
+    fig.tight_layout()
+    return fig
+
+
 # --- Qualitative results and failure analysis -------------------------------
 
 def plot_retrieval_gallery(features, crop_dirs, query_rows, top_k=8,
@@ -269,110 +249,41 @@ def plot_retrieval_gallery(features, crop_dirs, query_rows, top_k=8,
     return fig
 
 
-def plot_ap_distribution(results, title='Per-query average precision'):
-    """How the average precision is spread over queries, not just its mean.
+def plot_identity_embedding(features, n_identities=8,
+                            title='Gallery embeddings of a few identities'):
+    """A two-dimensional t-SNE view of the crops of a few gallery identities.
 
-    A mean of eighty can be eighty everywhere or a hundred on most queries and
-    nothing on a tail of them, and the two call for different work.
-    """
-    fig, axes = plt.subplots(1, 2, figsize=(13, 4.4))
-    for i, (name, entry) in enumerate(results.items()):
-        aps = np.asarray(entry.get('aps', []))
-        if not len(aps):
-            continue
-        colour = PALETTE[i % len(PALETTE)]
-        label = entry.get('display_name', name)
-        axes[0].hist(aps * 100, bins=20, alpha=0.55, color=colour,
-                     label=label, zorder=3)
-        axes[1].plot(np.sort(aps)[::-1] * 100, color=colour, linewidth=2,
-                     label=label)
-    axes[0].set_xlabel('average precision [%]')
-    axes[0].set_ylabel('queries')
-    axes[1].set_xlabel('queries, ordered by average precision')
-    axes[1].set_ylabel('average precision [%]')
-    for ax in axes:
-        _style(ax)
-        ax.legend(frameon=False, fontsize=9)
-    fig.suptitle(title)
-    fig.tight_layout()
-    return fig
-
-
-def plot_accuracy_breakdown(aps, query_index, scored=None,
-                            bands=(0, 64, 96, 128, 192, 10000),
-                            title='Where the retrieval fails'):
-    """Average precision against crop height and camera.
-
-    query_index must carry a height column. scored gives the positions of the
-    queries that were actually scored, since a query with no positive left in
-    the gallery is dropped and the two would otherwise slide out of step.
-    """
-    frame = query_index.reset_index(drop=True)
-    frame = frame.iloc[scored if scored is not None
-                       else range(len(aps))].copy()
-    frame['ap'] = np.asarray(aps) * 100
-
-    fig, axes = plt.subplots(1, 3, figsize=(15, 4.2))
-
-    labels = ['%d-%d' % (bands[i], bands[i + 1]) for i in range(len(bands) - 2)]
-    labels.append('%d+' % bands[-2])
-    frame['band'] = np.digitize(frame['height'], bands[1:-1])
-    grouped = frame.groupby('band')['ap'].agg(['mean', 'size'])
-    axes[0].bar(grouped.index, grouped['mean'], color=PALETTE[0], zorder=3)
-    axes[0].set_xticks(range(len(labels)), labels, fontsize=8)
-    axes[0].set_xlabel('crop height [px]')
-    axes[0].set_ylabel('mean average precision [%]')
-    _label_bars(axes[0], grouped.index, grouped['mean'], '%.1f')
-
-    by_camera = frame.groupby('cam')['ap'].mean()
-    axes[1].bar(by_camera.index, by_camera.values, color=PALETTE[1], zorder=3)
-    axes[1].set_xlabel('camera')
-    axes[1].set_ylabel('mean average precision [%]')
-    _label_bars(axes[1], by_camera.index, by_camera.values, '%.1f')
-
-    axes[2].scatter(frame['height'], frame['ap'], s=18, color=PALETTE[2],
-                    alpha=0.6, zorder=3)
-    axes[2].set_xlabel('crop height [px]')
-    axes[2].set_ylabel('average precision [%]')
-
-    for ax in axes:
-        _style(ax)
-    fig.suptitle(title)
-    fig.tight_layout()
-    return fig
-
-
-def plot_embedding_projection(features, colour_by='cam', sample=1500,
-                              title='Gallery embeddings'):
-    """A two-dimensional view of the gallery embeddings.
-
-    Colouring by camera shows whether the representation is organised by who
-    the person is or by which camera saw them; the second is the failure mode
-    fine-tuning on the target domain is meant to remove.
+    The identities with the most crops in the gallery are taken, so that each
+    one is seen under several cameras. A model that has learnt identity rather
+    than appearance under one camera places the crops of one person in one
+    cluster, whichever camera they come from; the marker shows the camera.
     """
     from sklearn.manifold import TSNE
 
-    attribute = {'cam': 'g_cams', 'pid': 'g_pids'}[colour_by]
-    values = getattr(features, attribute)
-    take = np.random.default_rng(42).choice(
-        len(values), size=min(sample, len(values)), replace=False)
+    pids, cams = np.asarray(features.g_pids), np.asarray(features.g_cams)
+    labelled, counts = np.unique(pids[pids > 0], return_counts=True)
+    chosen = labelled[np.argsort(-counts, kind='stable')[:n_identities]]
+    take = np.flatnonzero(np.isin(pids, chosen))
     embedded = TSNE(n_components=2, init='pca', perplexity=30,
-                    random_state=42).fit_transform(
-        features.gf.numpy()[take])
+                    random_state=42).fit_transform(features.gf.numpy()[take])
 
+    markers = ['o', 's', '^', 'D', 'v', 'P']
     fig, ax = plt.subplots(figsize=(7.5, 6.5))
-    groups = sorted(set(values[take]))
-    for i, value in enumerate(groups):
-        mask = values[take] == value
-        ax.scatter(embedded[mask, 0], embedded[mask, 1], s=8,
-                   color=PALETTE[i % len(PALETTE)], alpha=0.7,
-                   label='%s %s' % (colour_by, value), zorder=3)
+    for i, pid in enumerate(chosen):
+        for cam in sorted(set(cams[take])):
+            mask = (pids[take] == pid) & (cams[take] == cam)
+            if not mask.any():
+                continue
+            ax.scatter(embedded[mask, 0], embedded[mask, 1], s=18,
+                       marker=markers[(int(cam) - 1) % len(markers)],
+                       color=PALETTE[i % len(PALETTE)], alpha=0.8, zorder=3)
+    for i, pid in enumerate(chosen):
+        ax.scatter([], [], s=30, color=PALETTE[i % len(PALETTE)],
+                   label='id %d' % pid)
     ax.set_xticks([])
     ax.set_yticks([])
-    # Colouring by identity produces hundreds of groups, and a legend for them
-    # would be longer than the figure.
-    if len(groups) <= 12:
-        ax.legend(frameon=False, fontsize=9, ncol=2)
+    ax.legend(frameon=False, fontsize=9, ncol=2,
+              title='colour: identity, marker: camera', title_fontsize=9)
     _style(ax)
     ax.set_title(title)
     fig.tight_layout()

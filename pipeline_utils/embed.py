@@ -20,8 +20,8 @@ and the validation ones are ground truth, so both already have the geometry the
 model was trained on.
 
 The work has to be batched across frames. Detections average a handful of boxes
-per frame, so batching within a frame, as the previous pipeline did, leaves the
-accelerator idle. Frames are grouped into chunks of roughly one batch of boxes,
+per frame, so batching within a single frame would leave the accelerator
+idle. Frames are grouped into chunks of roughly one batch of boxes,
 each frame is decoded exactly once, and each chunk is one forward pass.
 
 Embeddings are stored in half precision. The check that this costs nothing is

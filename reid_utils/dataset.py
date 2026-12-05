@@ -155,10 +155,12 @@ def build_crop_index(prw_root, frame_names, desc='frames'):
         cam, seq, fidx = parse_frame_name(name)
         for k, box in enumerate(load_annotation(prw_root, name)):
             pid = int(box[0])
-            x1 = max(0.0, float(box[1]))
-            y1 = max(0.0, float(box[2]))
-            x2 = min(float(width), x1 + float(box[3]))
-            y2 = min(float(height), y1 + float(box[4]))
+            # The far corner is computed from the raw corner, before clipping:
+            # clipping the near corner first would shift a box that starts
+            # outside the frame instead of cutting it.
+            x, y, w, h = (float(v) for v in box[1:5])
+            x1, y1 = max(0.0, x), max(0.0, y)
+            x2, y2 = min(float(width), x + w), min(float(height), y + h)
             area = (x2 - x1) * (y2 - y1)
             if x2 - x1 < 2 or y2 - y1 < 2 or area < MIN_BOX_AREA:
                 continue
@@ -336,8 +338,10 @@ def extract_crops(prw_root, index, out_dir, quality=95):
 def build_transforms(height, width, aggressive=True):
     """Return the training and evaluation transforms.
 
-    The aggressive pipeline is the one the archived study used, kept unchanged
-    so that its results stay comparable with the ones produced here.
+    The aggressive pipeline adds to the horizontal flip a colour jitter, coarse
+    dropout and a light dose of noise, blur, shadow and fog; the light one
+    keeps only the flip and a mild colour jitter. Evaluation only resizes and
+    normalises.
     """
     import albumentations as A
     from albumentations.pytorch import ToTensorV2

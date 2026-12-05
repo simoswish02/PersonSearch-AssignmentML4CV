@@ -17,8 +17,8 @@ The annotations are read through reid_utils.dataset.load_annotation, which
 tries all three variable names PRW uses in its .mat files. Twenty-three frames
 store their boxes under anno_file and one under anno_previous; a reader that
 knows only box_new treats those as empty and silently loses 181 boxes, 164 of
-them in the test split. That is the difference between the 24,898 test boxes
-the previous pipeline measured and the 25,062 the dataset ships.
+them in the test split, so only a reader that knows all three recovers the
+25,062 test boxes the dataset ships.
 
 Boxes are clipped to the frame. PRW annotates people who are partly outside
 the image, and a detector never returns a box that leaves the image, so an
@@ -55,8 +55,8 @@ class Gallery(object):
     """The frames a query is searched in, in the shape the evaluator wants.
 
     img_prefix is an attribute and not a method. The evaluator reads it as an
-    attribute, and the previous pipeline defined it as a method, so its return
-    value was a bound object rather than a path.
+    attribute, so defining it as a method would hand the evaluator a bound
+    method rather than a path.
     """
 
     def __init__(self, prw_root, frame_names, name='', desc=None):
