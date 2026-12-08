@@ -469,7 +469,7 @@ The two are equivalent where it matters: every published PersonViT checkpoint an
 | Phase 1 - Strategy Comparison | Full FT vs. Partial FT vs. Last-6-blocks, ArcFace loss fixed (ViT-Small) |
 | Phase 2 - Loss Comparison | TripletMarginLoss vs. ArcFaceLoss vs. NTXentLoss, best strategy fixed (ViT-Small) |
 | Phase 3 - Scale-Up | Winning configuration replicated on ViT-Base (embedding dim 768) |
-| 7 - Final Comparison | Validation table, CMC curves, quality against cost; selection frozen here |
+| 7 - Final Comparison | Validation table, quality against cost; selection frozen here |
 | 8 - Test Set Evaluation | The single pass over the PRW test split, with and without re-ranking |
 | 9 - Qualitative and Failure Analysis | Retrieval galleries, per-query AP, breakdowns by crop height and camera, embedding projection |
 

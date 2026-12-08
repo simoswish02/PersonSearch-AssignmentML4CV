@@ -130,26 +130,6 @@ def plot_metric_bars(results, metrics=('mAP', 'rank1'),
     return fig
 
 
-def plot_cmc(results, max_rank=20, title='Cumulative matching characteristic'):
-    """CMC curves, which show where in the list the correct match arrives."""
-    fig, ax = plt.subplots(figsize=(8, 5))
-    for i, (name, entry) in enumerate(results.items()):
-        cmc = entry.get('cmc')
-        if not cmc:
-            continue
-        ranks = np.arange(1, min(max_rank, len(cmc)) + 1)
-        ax.plot(ranks, np.asarray(cmc[:len(ranks)]) * 100,
-                color=PALETTE[i % len(PALETTE)], linewidth=2,
-                label=entry.get('display_name', name))
-    ax.set_xlabel('rank')
-    ax.set_ylabel('matching rate [%]')
-    ax.legend(frameon=False, fontsize=9)
-    _style(ax)
-    ax.set_title(title)
-    fig.tight_layout()
-    return fig
-
-
 def plot_quality_vs_cost(results, metric='mAP', label='mAP [%]'):
     """Retrieval quality against inference latency, one point per run."""
     fig, ax = plt.subplots(figsize=(8, 5.5))
