@@ -14,8 +14,8 @@ personvit_backbone : vendored third-party source, the transformer itself. Not
                      provenance and for what was changed.
 experiment         : credentials, the results registry and its persistence,
                      the HuggingFace publishing and resume helpers, the
-                     training loop, retrieval evaluation, k-reciprocal
-                     re-ranking, profiling and the summary tables.
+                     training loop, retrieval evaluation, profiling and the
+                     summary tables.
 leakage            : the measured overlap between PRW and Market-1501, which
                      is why this study starts from MSMT17.
 plots              : matplotlib figures, one function per figure, including

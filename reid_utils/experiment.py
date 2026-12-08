@@ -535,14 +535,13 @@ def cosine_distance(qf, gf):
 
 
 def evaluate_split(model, query_loader, gallery_loader, cross_camera=False,
-                   rerank=False, return_features=False):
+                   return_features=False):
     """Extract, rank and score one query and gallery pair."""
     qf, q_pids, q_cams, q_frames, q_names = extract_features(
         model, query_loader, desc='query features')
     gf, g_pids, g_cams, g_frames, g_names = extract_features(
         model, gallery_loader, desc='gallery features')
-    distmat = (rerank_kreciprocal(qf, gf) if rerank
-               else cosine_distance(qf, gf))
+    distmat = cosine_distance(qf, gf)
     metrics = rank_and_score(distmat, q_pids, g_pids, q_frames, g_frames,
                              q_cams, g_cams, cross_camera=cross_camera)
     if not cross_camera:
@@ -559,76 +558,6 @@ def evaluate_split(model, query_loader, gallery_loader, cross_camera=False,
             g_cams=g_cams, q_frames=q_frames, g_frames=g_frames,
             q_names=q_names, g_names=g_names, distmat=distmat)
     return metrics
-
-
-# --- Re-ranking -------------------------------------------------------------
-
-def rerank_kreciprocal(qf, gf, k1=20, k2=6, lambda_value=0.3, verbose=True):
-    """k-reciprocal encoding re-ranking, after Zhong et al., CVPR 2017.
-
-    The idea is that a true match is not merely close to the query, it also has
-    the query among its own nearest neighbours. Each image is described by the
-    weighted set of its k-reciprocal neighbours, and the final distance mixes
-    the original one with the Jaccard distance between those sets. It is
-    training-free and needs only the features that have already been extracted.
-
-    Implemented here rather than borrowed, both because the algorithm is short
-    and fully specified in the paper and because vendoring a second file for it
-    would not be worth the citation.
-
-    The working matrices are square in the number of query plus gallery
-    crops, which is why they are held in half precision; the size is reported
-    before they are allocated.
-    """
-    query_num, all_num = qf.shape[0], qf.shape[0] + gf.shape[0]
-    if verbose:
-        gigabytes = 2 * all_num * all_num * 2 / 1e9
-        print('  re-ranking %d queries against %d gallery crops, about '
-              '%.1f GB of working memory' % (query_num, gf.shape[0], gigabytes))
-
-    feat = torch.cat([qf, gf])
-    original_dist = (1.0 - torch.mm(feat, feat.t())).numpy().astype(np.float32)
-    original_dist = np.transpose(original_dist /
-                                 np.max(original_dist, axis=0))
-    initial_rank = np.argsort(original_dist).astype(np.int32)
-    V = np.zeros_like(original_dist, dtype=np.float16)
-
-    half = int(round(k1 / 2.0)) + 1
-    for i in range(all_num):
-        forward = initial_rank[i, :k1 + 1]
-        backward = initial_rank[forward, :k1 + 1]
-        reciprocal = forward[np.where(backward == i)[0]]
-        expansion = reciprocal
-        for candidate in reciprocal:
-            c_forward = initial_rank[candidate, :half]
-            c_backward = initial_rank[c_forward, :half]
-            c_reciprocal = c_forward[np.where(c_backward == candidate)[0]]
-            if (len(np.intersect1d(c_reciprocal, reciprocal)) >
-                    2.0 / 3 * len(c_reciprocal)):
-                expansion = np.append(expansion, c_reciprocal)
-        expansion = np.unique(expansion)
-        weight = np.exp(-original_dist[i, expansion])
-        V[i, expansion] = weight / np.sum(weight)
-
-    if k2 != 1:
-        V_expanded = np.zeros_like(V, dtype=np.float16)
-        for i in range(all_num):
-            V_expanded[i, :] = np.mean(V[initial_rank[i, :k2], :], axis=0)
-        V = V_expanded
-
-    original_dist = original_dist[:query_num, ]
-    inverted = [np.where(V[:, i] != 0)[0] for i in range(all_num)]
-    jaccard = np.zeros_like(original_dist, dtype=np.float16)
-    for i in range(query_num):
-        accumulated = np.zeros((1, all_num), dtype=np.float16)
-        non_zero = np.where(V[i, :] != 0)[0]
-        for j, column in enumerate(non_zero):
-            rows = inverted[column]
-            accumulated[0, rows] += np.minimum(V[i, column], V[rows, column])
-        jaccard[i] = 1 - accumulated / (2.0 - accumulated)
-
-    final = jaccard * (1 - lambda_value) + original_dist * lambda_value
-    return final[:query_num, query_num:].astype(np.float32)
 
 
 # --- Profiling --------------------------------------------------------------
@@ -700,7 +629,7 @@ def profile_model(model, height=256, width=128, batch_size=64):
 def full_eval_and_profile(model_or_path, query_loader, gallery_loader,
                           run_key, display_name='', strategy='', loss='',
                           note='', split='val', arch_name=None,
-                          cross_camera=False, rerank=False):
+                          cross_camera=False):
     """Evaluate and profile a model, store it in RESULTS and persist.
 
     Idempotent: a key already in the registry is left alone, so re-running the
@@ -724,7 +653,7 @@ def full_eval_and_profile(model_or_path, query_loader, gallery_loader,
 
     hardware = profile_model(model, CFG.img_height, CFG.img_width)
     metrics = evaluate_split(model, query_loader, gallery_loader,
-                             cross_camera=cross_camera, rerank=rerank)
+                             cross_camera=cross_camera)
     aps = metrics.pop('aps', np.zeros(0))
     scored = metrics.pop('scored', np.zeros(0, int))
     cmc = metrics.pop('cmc', None)
@@ -733,8 +662,7 @@ def full_eval_and_profile(model_or_path, query_loader, gallery_loader,
     entry.update(hardware)
     entry.update({'display_name': display_name or run_key,
                   'strategy': strategy, 'loss': loss, 'note': note,
-                  'split': split, 'rerank': rerank,
-                  'cross_camera': cross_camera,
+                  'split': split, 'cross_camera': cross_camera,
                   'aps': aps.tolist(), 'scored': scored.tolist(),
                   'cmc': cmc.tolist() if cmc is not None else None})
     RESULTS[run_key] = entry

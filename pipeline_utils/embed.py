@@ -24,9 +24,8 @@ per frame, so batching within a single frame would leave the accelerator
 idle. Frames are grouped into chunks of roughly one batch of boxes,
 each frame is decoded exactly once, and each chunk is one forward pass.
 
-Embeddings are stored in half precision. The check that this costs nothing is
-run in the notebook rather than assumed: the same evaluation is repeated from
-the half and the single precision copies and the difference is printed.
+Embeddings are stored in half precision and normalised again when they are read
+back.
 """
 
 import os

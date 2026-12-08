@@ -13,8 +13,6 @@ updating an artist in place but keeps the drawing code shared with the static
 path, so the two can never drift apart.
 """
 
-import numpy as np
-
 from . import detect
 from . import plots as viz
 
@@ -100,10 +98,9 @@ def query_browser(prw_root, queries, records, table, default_top_k=5,
                                        description='only queries whose rank 1 '
                                                    'is wrong'))
     display(controls)
-    return controls
 
 
-def detector_browser(prw_root, gallery, dets, adaptive=True, sort_by='missed'):
+def detector_browser(prw_root, gallery, dets, sort_by='missed'):
     """A slider over frames, showing what the detector got right and wrong."""
     if not available():
         return _unavailable('detector browser')
@@ -113,7 +110,7 @@ def detector_browser(prw_root, gallery, dets, adaptive=True, sort_by='missed'):
 
     breakdown = []
     for i, (anno, det) in enumerate(zip(gallery.annotations, dets)):
-        parts = detect.frame_errors(anno, det, adaptive=adaptive)
+        parts = detect.frame_errors(anno, det)
         breakdown.append((i, len(parts['missed']), len(parts['spurious']),
                           len(parts['duplicate'])))
     column = {'missed': 1, 'spurious': 2, 'duplicate': 3}[sort_by]
@@ -122,7 +119,7 @@ def detector_browser(prw_root, gallery, dets, adaptive=True, sort_by='missed'):
     def draw(rank):
         position = ordered[rank]
         anno, det = gallery.annotations[position], dets[position]
-        parts = detect.frame_errors(anno, det, adaptive=adaptive)
+        parts = detect.frame_errors(anno, det)
         title = ('%s: %d annotated, %d detected, %d missed, %d duplicate, '
                  '%d spurious' % (anno['img_name'], len(anno['boxes']),
                                   len(parts['hit']), len(parts['missed']),
@@ -140,14 +137,13 @@ def detector_browser(prw_root, gallery, dets, adaptive=True, sort_by='missed'):
                                continuous_update=False,
                                layout=widgets.Layout(width='70%')))
     display(controls)
-    return controls
 
 
-def worst_frames(gallery, dets, kind='missed', n=6, adaptive=True):
+def worst_frames(gallery, dets, kind='missed', n=6):
     """The positions of the frames with the most errors of one kind."""
     scored = []
     for i, (anno, det) in enumerate(zip(gallery.annotations, dets)):
-        parts = detect.frame_errors(anno, det, adaptive=adaptive)
+        parts = detect.frame_errors(anno, det)
         scored.append((len(parts[kind]), i))
     scored.sort(reverse=True)
     return [i for _, i in scored[:n]]
@@ -159,16 +155,3 @@ def hardest_queries(table, n=12, scorable_only=True):
     if scorable_only and 'count_gt' in frame.columns:
         frame = frame[frame['count_gt'] > 0]
     return [int(i) for i in frame.sort_values('ap').index[:n]]
-
-
-def compare_similarity(table_a, table_b, label_a, label_b, n=10):
-    """The queries two configurations disagree about most, as a table."""
-    merged = table_a[['pid', 'cam', 'ap']].copy()
-    merged.columns = ['pid', 'cam', label_a]
-    merged[label_b] = np.asarray(table_b['ap'])
-    merged['change'] = merged[label_b] - merged[label_a]
-    ordered = merged.reindex(merged['change'].abs().sort_values(
-        ascending=False).index)
-    for column in (label_a, label_b, 'change'):
-        ordered[column] = (ordered[column] * 100).round(2)
-    return ordered.head(n)

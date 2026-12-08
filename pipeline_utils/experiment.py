@@ -1,16 +1,8 @@
 """Credentials, the two trained checkpoints, and the results registry.
 
 The pipeline trains nothing, so this module is much smaller than its
-counterparts in the two training packages. What it still has to do is find the
-two selected checkpoints, hold the numbers every section produces, and make the
-distinction between the two execution modes explicit.
-
-The distinction matters. On an accelerator with a token the notebook runs both
-stages and publishes what they produced. On a laptop with neither, it reads the
-same artefacts back from the public repository and reproduces every number and
-every figure below the inference sections, because nothing there needs a model.
-mode() reports which of the two is in force, and the notebook prints it rather
-than leaving the reader to infer it from how long a cell took.
+counterparts in the two training packages. It finds the selected checkpoints
+and holds the numbers every section produces.
 
 One rule is inherited unchanged from the two training studies. Selection
 happens on the validation split and nowhere else. The test split is read once,
@@ -74,18 +66,6 @@ def configure(cfg, device, hf_token=None):
     return SimpleNamespace(can_write=HF.enabled, repo_id=repo_id)
 
 
-def mode(has_gpu, cached):
-    """Name the execution mode, so the notebook can say which one it is in."""
-    if cached:
-        return ('cached', 'every prediction is already stored, so no model is '
-                          'loaded and the run is reproducible on a processor')
-    if has_gpu:
-        return ('inference', 'the two stages run and publish what they produce')
-    return ('inference on a processor',
-            'nothing is cached and there is no accelerator, so the two stages '
-            'will run but slowly')
-
-
 # --- The trained checkpoints ------------------------------------------------
 
 def fetch_weights(remote_path, dest_dir='weights', token=None, repo_id=None):
@@ -105,7 +85,7 @@ def fetch_weights(remote_path, dest_dir='weights', token=None, repo_id=None):
         return dest
     path = hf_hub_download(repo_id=repo_id, repo_type='model',
                            filename=remote_path,
-                           token=token or (HF.token if HF.enabled else None))
+                           token=token or HF.token or False)
     import shutil
     shutil.copyfile(path, dest)
     print('  %-34s downloaded from %s' % (os.path.basename(remote_path) + ':',
@@ -129,10 +109,9 @@ def _json_safe(value):
 
 
 def record(key, **fields):
-    """Add or update one entry of the registry and persist it."""
-    RESULTS.setdefault(key, {}).update(fields)
+    """Set one entry of the registry and persist it."""
+    RESULTS[key] = fields
     save_results()
-    return RESULTS[key]
 
 
 def save_results():
@@ -152,10 +131,8 @@ def save_results():
 def load_results():
     """Reload the registry, from disk or from the Hub.
 
-    The Hub copy matters for the cached execution mode. Some of what this
-    notebook records can only be measured with a model in hand, and a run that
-    loads no model would otherwise have nothing to say about it. Publishing the
-    registry alongside the artefacts means the measurement travels with them.
+    The registry is published next to the predictions, so that its numbers stay
+    with the files they come from.
     """
     if RESULTS_PATH.exists():
         with open(RESULTS_PATH) as fh:
@@ -167,7 +144,7 @@ def load_results():
         try:
             path = hf_hub_download(repo_id=HF.repo_id, repo_type='model',
                                    filename='%s/results.json' % CFG.hf_folder,
-                                   token=HF.token)
+                                   token=HF.token or False)
             with open(path) as fh:
                 RESULTS.update(json.load(fh))
             print('Loaded %d runs published by an earlier run' % len(RESULTS))
@@ -192,8 +169,7 @@ def results_table(keys=None, results=None):
             'Description': entry.get('description', ''),
             'Split': entry.get('split', '-'),
             'Detector': entry.get('detector', '-'),
-            'conf': entry.get('conf', float('nan')),
-            'NMS IoU': entry.get('nms_iou', float('nan')),
+            'Confidence': entry.get('conf', float('nan')),
             'Gallery boxes': entry.get('boxes', 0),
             'mAP (%)': round(entry.get('mAP', 0) * 100, 2),
             'Top-1 (%)': round(entry.get('top1', 0) * 100, 2),
@@ -222,26 +198,6 @@ def paired_bootstrap(aps_a, aps_b, samples=2000, seed=42):
     return {'difference': float(aps_a.mean() - aps_b.mean()),
             'low': float(low), 'high': float(high),
             'separated': bool(low > 0 or high < 0)}
-
-
-def describe_gap(name_a, name_b, results=None):
-    """State whether the gap between two runs survives a paired bootstrap.
-
-    The per-query average precisions come from the provided evaluator, one
-    query at a time, so the two runs are scored on exactly the same queries and
-    the interval can be paired. With a few hundred queries an unpaired interval
-    would be too wide to say anything at all.
-    """
-    results = results if results is not None else RESULTS
-    a, b = results.get(name_a), results.get(name_b)
-    if not (a and b and a.get('aps') and b.get('aps')):
-        return '  no per-query scores stored, the gap is not tested'
-    test = paired_bootstrap(*_aligned(a['aps'], b['aps']))
-    verdict = ('outside the noise' if test['separated']
-               else 'within the noise, treat the two as tied')
-    return ('  %s minus %s: %+.2f pp mAP, 95%% interval [%+.2f, %+.2f] pp, %s'
-            % (name_a, name_b, test['difference'] * 100, test['low'] * 100,
-               test['high'] * 100, verdict))
 
 
 def choose_on_quality_then_cost(run_keys, costs, results=None, verbose=True):

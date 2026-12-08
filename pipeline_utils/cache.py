@@ -19,11 +19,9 @@ follow, and they are the whole point:
   can always be explained.
 
 Artefacts live locally first and on the HuggingFace Hub second. The Hub copy is
-what makes the second execution mode possible: once a session with a GPU has
-published the detections and the embeddings, the whole notebook runs again on a
-laptop with no accelerator, because nothing below the selection section needs a
-model. Reading needs no token, since the repository is public; only writing
-does.
+what lets the notebook run without an accelerator: once a session with a GPU
+has published the detections and the embeddings, no model is needed any more.
+Reading needs no token, since the repository is public; only writing does.
 
 The arrays are ragged, one variable-length block per frame. They are stored
 flat, as one long value array plus the per-frame counts, rather than as an
@@ -160,8 +158,9 @@ def _upload(local_path, remote_name):
 def _download(name):
     """Pull one artefact from the Hub into the local store, if it is there.
 
-    No token is needed for a public repository, which is what lets a machine
-    with no credentials read everything a previous session published.
+    The repository is public, so without a token the request is anonymous. The
+    explicit False keeps an expired login saved on the machine from being sent
+    in its place and refused.
     """
     if not STORE.repo_id:
         return None
@@ -169,7 +168,7 @@ def _download(name):
     try:
         path = hf_hub_download(repo_id=STORE.repo_id, repo_type='model',
                                filename='%s/%s' % (STORE.folder, name),
-                               token=STORE.token)
+                               token=STORE.token or False)
     except Exception:
         return None
     import shutil
@@ -229,27 +228,3 @@ def get_or_compute(stage, manifest, compute, verbose=True):
         print('  %-28s stored as %s, %.1f MB'
               % (stage + ':', name, os.path.getsize(path) / 1e6))
     return arrays
-
-
-def is_cached(stage, manifest):
-    """Whether an artefact can be had without running a model."""
-    return locate(artefact_name(stage, manifest)) is not None
-
-
-def inventory():
-    """A table of everything in the local store, for the notebook to display."""
-    import pandas as pd
-    rows = []
-    for name in sorted(os.listdir(STORE.local_dir)):
-        if not name.endswith('.npz'):
-            continue
-        key = name[:-4].rsplit('_', 1)[-1]
-        manifest = MANIFESTS.get(key, {})
-        rows.append({
-            'Artefact': name,
-            'Stage': manifest.get('stage', '-'),
-            'Split': manifest.get('split', '-'),
-            'Model': manifest.get('detector') or manifest.get('reid') or '-',
-            'MB': round(os.path.getsize(
-                os.path.join(STORE.local_dir, name)) / 1e6, 2)})
-    return pd.DataFrame(rows)

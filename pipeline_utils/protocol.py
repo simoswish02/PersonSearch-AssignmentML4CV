@@ -32,9 +32,8 @@ constrains the feature dimension. Handing it one-dimensional features whose
 value is the similarity therefore reproduces any similarity function at all,
 under the official matching, the official recall scaling and the official
 ranking, without touching a line of it. Called with a one-query query set it
-returns that query's average precision, which is what every per-query figure
-below is built from, and it is how re-ranking is scored without being allowed
-to rewrite the evaluator.
+returns that query's average precision, which is what the per-query scores and
+the oracle experiments are built from.
 """
 
 import contextlib
@@ -71,22 +70,6 @@ class Gallery(object):
 
     def __len__(self):
         return len(self.annotations)
-
-    def index_of(self):
-        """Map each frame name, with its extension, to its position."""
-        return dict((a['img_name'], i) for i, a in enumerate(self.annotations))
-
-    def box_table(self):
-        """Every ground truth box as one row, for the statistics and figures."""
-        rows = []
-        for anno in self.annotations:
-            for box, pid in zip(anno['boxes'], anno['pids']):
-                rows.append({'frame': anno['img_name'], 'cam': anno['cam_id'],
-                             'pid': int(pid), 'x1': box[0], 'y1': box[1],
-                             'x2': box[2], 'y2': box[3],
-                             'width': box[2] - box[0],
-                             'height': box[3] - box[1]})
-        return pd.DataFrame(rows)
 
 
 class QuerySet(object):
@@ -236,8 +219,7 @@ def annotate_queries(queries, gallery):
 
     n_gt_frames is the number of gallery frames other than the query's own that
     contain the identity. It is the denominator of the recall the evaluator
-    scales every average precision by, so it is the single most informative
-    attribute a query has, and it is what the stratified figures group on.
+    scales every average precision by.
     """
     per_pid = {}
     for anno in gallery.annotations:
@@ -247,14 +229,11 @@ def annotate_queries(queries, gallery):
     index['n_gt_frames'] = [
         len(per_pid.get(int(row.pid), set()) - {row.frame + '.jpg'})
         for row in index.itertuples()]
-    crowding = dict((a['img_name'], len(a['pids'])) for a in gallery.annotations)
-    index['frame_crowding'] = [crowding.get(row.frame + '.jpg', 0)
-                               for row in index.itertuples()]
     queries.index = index
     return index
 
 
-# --- Reading the evaluator before trusting it -------------------------------
+# --- Special cases of the evaluation function -------------------------------
 
 def effective_iou_thresholds(gallery, queries):
     """The IoU threshold the evaluator will actually apply, box by box.
@@ -276,61 +255,37 @@ def effective_iou_thresholds(gallery, queries):
     return np.asarray(values)
 
 
-def preflight(gallery, queries, dets=None, det_thresh=None):
-    """Count, on this data, the conditions the evaluator does not guard against.
+def special_cases(gallery, queries):
+    """Count, on this data, the special cases of the evaluation function.
 
-    Three of the findings in docs/CODE_REVIEW.md are crashes waiting for the
-    right input rather than wrong arithmetic. None of them can be repaired,
-    because the evaluator may not be edited, so instead the input is measured
-    and the verdict is printed. Returns one row per finding.
+    It may not be edited, so the conditions it does not handle, or handles
+    differently from what the assignment states, are measured instead.
     """
     per_pid = {}
     for anno in gallery.annotations:
         for pid in set(int(p) for p in anno['pids']):
             per_pid.setdefault(pid, set()).add(anno['img_name'])
 
-    zero_gt = 0
-    for anno in queries.annotations:
-        pid = int(anno['pids'][0])
-        if not (per_pid.get(pid, set()) - {anno['img_name']}):
-            zero_gt += 1
+    absent = sum(not (per_pid.get(int(anno['pids'][0]), set())
+                      - {anno['img_name']})
+                 for anno in queries.annotations)
 
-    duplicated = 0
+    repeated = 0
     wanted = set(int(a['pids'][0]) for a in queries.annotations)
     for anno in gallery.annotations:
         pids = [int(p) for p in anno['pids'] if int(p) in wanted]
-        duplicated += len(pids) - len(set(pids))
+        repeated += len(pids) - len(set(pids))
 
-    thin = None
-    if dets is not None and det_thresh is not None:
-        total = sum(int((d[:, 4] >= det_thresh).sum()) for d in dets)
-        thin = int(total < 10)
+    relaxed = int((effective_iou_thresholds(gallery, queries) < 0.5).sum())
 
-    thresholds = effective_iou_thresholds(gallery, queries)
-    relaxed = float((thresholds < 0.5).mean() * 100) if len(thresholds) else 0.0
-
-    rows = [
-        {'Finding': 'A1 division by zero',
-         'Condition': 'a query whose identity is in no other gallery frame',
-         'Occurrences': zero_gt,
-         'Verdict': 'dormant' if zero_gt == 0 else 'LIVE, the run would crash'},
-        {'Finding': 'A2 index error',
-         'Condition': 'fewer than ten scored detections in the whole gallery',
-         'Occurrences': '-' if thin is None else thin,
-         'Verdict': 'not applicable' if thin is None else
-                    ('dormant' if thin == 0 else 'LIVE')},
-        {'Finding': 'A6 first box only',
-         'Condition': 'a query identity annotated twice in one gallery frame',
-         'Occurrences': duplicated,
-         'Verdict': 'dormant' if duplicated == 0 else
-                    'live, one box per frame is scored'},
-        {'Finding': 'adaptive IoU threshold',
-         'Condition': 'ground truth boxes matched below the stated IoU 0.5',
-         'Occurrences': '%.2f%% of boxes' % relaxed,
-         'Verdict': 'dormant, no PRW box is small enough' if relaxed == 0 else
-                    'live, %.2f%% of boxes are matched at a lower bar' % relaxed},
-    ]
-    return pd.DataFrame(rows).set_index('Finding')
+    return pd.DataFrame([
+        {'Special case': 'query identity in no other gallery frame',
+         'Effect': 'division by zero', 'Occurrences': absent},
+        {'Special case': 'query identity annotated twice in a frame',
+         'Effect': 'only the first box is used', 'Occurrences': repeated},
+        {'Special case': 'very small annotated box',
+         'Effect': 'IoU threshold below 0.5', 'Occurrences': relaxed},
+    ]).set_index('Special case')
 
 
 # --- Scoring one query at a time --------------------------------------------
@@ -396,23 +351,22 @@ def score_one(evaluator, gallery, queries, position, similarities, dets,
                      [np.ones(1, dtype=np.float32)], det_thresh, ignore_cam_id)
     except (ZeroDivisionError, IndexError) as e:
         # The two unguarded paths of the evaluator. They are dormant on PRW,
-        # measured by preflight(), but one bad query must not lose the run.
-        return {'ap': float('nan'), 'top1': float('nan'), 'error': type(e).__name__,
-                'results': None}
+        # measured by special_cases(), but one bad query must not lose the run.
+        return {'ap': float('nan'), 'top1': float('nan'),
+                'error': type(e).__name__}
     return {'ap': float(ret['mAP']), 'top1': float(ret['accs'][0]),
-            'error': None, 'results': ret['results'][0]}
+            'error': None}
 
 
 def per_query(evaluator, gallery, queries, similarity_of, dets, det_thresh,
               ignore_cam_id=True, desc='queries'):
-    """Score every query one at a time and collect the ranked results.
+    """Score every query one at a time.
 
     similarity_of(position) returns the per-frame similarity arrays for one
-    query. Returns a frame of average precisions and top-1 flags, plus the
-    evaluator's own top-ten record for each query, which is what the
-    qualitative figures are drawn from.
+    query. Returns the query index with the average precision and the top-1
+    flag of each query.
     """
-    aps, top1, errors, records = [], [], [], []
+    aps, top1, errors = [], [], []
     for position in tqdm(range(len(queries)), desc=desc):
         out = score_one(evaluator, gallery, queries, position,
                         similarity_of(position), dets, det_thresh,
@@ -420,9 +374,8 @@ def per_query(evaluator, gallery, queries, similarity_of, dets, det_thresh,
         aps.append(out['ap'])
         top1.append(out['top1'])
         errors.append(out['error'])
-        records.append(out['results'])
     table = queries.index.copy()
     table['ap'] = aps
     table['top1'] = top1
     table['error'] = errors
-    return table, records
+    return table

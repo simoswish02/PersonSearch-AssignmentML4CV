@@ -2,8 +2,8 @@
 
 Every function here has the same shape: describe the artefact with a manifest,
 ask the store for it, and run a model only if the store has never seen it. That
-is what makes the notebook read the same way in both execution modes and what
-makes a re-run free.
+is what lets the notebook run without an accelerator once the predictions have
+been published.
 
 It is also where the guard lives. If an artefact is missing and the machine has
 no accelerator, or no ultralytics, or no checkpoint, the failure should say so
@@ -28,6 +28,11 @@ def _require(condition, what):
             'that it is published, or attach the published cache.' % what)
 
 
+def _installed(package):
+    import importlib.util
+    return importlib.util.find_spec(package) is not None
+
+
 # --- Stage one --------------------------------------------------------------
 
 def detection_manifest(cfg, detector, split, frames):
@@ -37,21 +42,21 @@ def detection_manifest(cfg, detector, split, frames):
             'max_det': cfg.max_det, 'frames': len(frames)}
 
 
-def detections(cfg, prw_root, detector, split, frames, weights_path=None,
-               can_run=True):
-    """The permissive detection pass over one split, cached.
+def detections(cfg, prw_root, detector, split, frames):
+    """The detection pass over one split, read from the store or computed.
 
-    Everything downstream reads its operating point out of this one artefact,
-    so it is stored at a confidence below every threshold of interest and a
-    suppression threshold above every threshold of interest.
+    The boxes are stored above a confidence lower than every threshold of
+    interest. The checkpoint is downloaded only if the detector has to run.
     """
     manifest = detection_manifest(cfg, detector, split, frames)
 
     def compute():
-        from . import detect
-        _require(can_run and weights_path, 'the detection pass for ' + split)
+        from . import detect, experiment
+        _require(_installed('ultralytics'), 'the detection pass for ' + split)
+        weights = experiment.fetch_weights(detector['remote'],
+                                           str(cfg.weights_dir))
         dets, ms_per_frame = detect.run_detection(
-            weights_path, prw_root, frames, imgsz=detector['imgsz'],
+            weights, prw_root, frames, imgsz=detector['imgsz'],
             conf=cfg.conf_store, iou=cfg.iou_store, max_det=cfg.max_det,
             batch=cfg.det_batch, desc='%s on %s' % (detector['key'], split))
         counts, boxes = cache.pack_ragged(dets, dtype=np.float32, width=5)
@@ -69,7 +74,7 @@ def embedding_manifest(cfg, detector, split, padding, flip, box_key):
     return {'reid': cfg.reid_run, 'detector': detector['key'], 'split': split,
             'imgsz': detector['imgsz'], 'padding': padding, 'flip': bool(flip),
             'crop': [cfg.crop_height, cfg.crop_width], 'dim': cfg.embed_dim,
-            'conf_embed': cfg.conf_embed, 'iou': cfg.iou_store,
+            'conf_embed': cfg.conf_store, 'iou': cfg.iou_store,
             'boxes': box_key}
 
 
@@ -88,16 +93,15 @@ def box_fingerprint(boxes):
 
 def embeddings(cfg, prw_root, detector, split, frames, boxes_per_frame,
                model=None, transform=None, device='cpu', padding=0.0,
-               flip=False, can_run=True):
+               flip=False):
     """Embed one box set, cached. Returns the flat counts and half-precision rows."""
-    counts = np.asarray([len(b) for b in boxes_per_frame], dtype=np.int32)
     _, flat = cache.pack_ragged(boxes_per_frame, dtype=np.float32, width=5)
     manifest = embedding_manifest(cfg, detector, split, padding, flip,
                                   box_fingerprint(flat))
 
     def compute():
         from . import embed
-        _require(can_run and model is not None,
+        _require(model is not None,
                  'the embeddings for %s at padding %.2f' % (split, padding))
         got_counts, values = embed.embed_detections(
             model, prw_root, frames, boxes_per_frame, transform,
@@ -119,7 +123,7 @@ def query_manifest(cfg, queries, padding, flip):
 
 
 def query_features(cfg, queries, model=None, transform=None, device='cpu',
-                   padding=0.0, flip=False, can_run=True):
+                   padding=0.0, flip=False):
     """Embed a query set, cached.
 
     The queries are left unpadded whatever the gallery does: the official ones
@@ -132,7 +136,7 @@ def query_features(cfg, queries, model=None, transform=None, device='cpu',
 
     def compute():
         from . import embed
-        _require(can_run and model is not None,
+        _require(model is not None,
                  'the query features for ' + queries.name)
         values = embed.embed_queries(model, queries, transform,
                                      batch_size=cfg.reid_batch, flip=flip,
@@ -150,36 +154,15 @@ def query_features(cfg, queries, model=None, transform=None, device='cpu',
     return values / np.maximum(norms, 1e-12)
 
 
-# --- Deciding which mode the notebook is in ---------------------------------
-
-def detections_cached(cfg, detectors, splits):
-    """Whether every detection pass the notebook needs is already stored."""
-    return all(cache.is_cached('detections',
-                               detection_manifest(cfg, detector, split, frames))
-               for detector in detectors
-               for split, frames in splits.items())
-
-
 # --- Assembling a bank ------------------------------------------------------
 
-def bank(cfg, prw_root, detector, split, frames, raw_dets, model=None,
-         transform=None, device='cpu', padding=0.0, flip=False, can_run=True):
-    """The embedded box set of one split, ready for any operating point.
-
-    The boxes embedded are the ones that survive suppression at the stored
-    threshold and clear the embedding confidence floor. Every operating point
-    the grid asks for keeps a subset of them, so a grid point is an index and
-    never a forward pass.
-    """
-    from . import detect
+def bank(cfg, prw_root, detector, split, frames, dets, model=None,
+         transform=None, device='cpu', padding=0.0, flip=False):
+    """Every box of one split with its embedding, ready for any confidence."""
     from . import search
 
-    selected = detect.operating_point(raw_dets, conf=cfg.conf_embed,
-                                      iou=cfg.iou_store)
-    counts, feats = embeddings(cfg, prw_root, detector, split, frames,
-                               selected, model=model, transform=transform,
-                               device=device, padding=padding, flip=flip,
-                               can_run=can_run)
-    _, boxes = cache.pack_ragged(selected, dtype=np.float32, width=5)
-    return search.build_bank([f + '.jpg' for f in frames], counts, boxes,
-                             feats)
+    counts, feats = embeddings(cfg, prw_root, detector, split, frames, dets,
+                               model=model, transform=transform, device=device,
+                               padding=padding, flip=flip)
+    _, boxes = cache.pack_ragged(dets, dtype=np.float32, width=5)
+    return search.build_bank(frames, counts, boxes, feats)
