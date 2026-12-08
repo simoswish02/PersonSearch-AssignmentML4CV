@@ -38,7 +38,7 @@ import numpy as np
 # Bumped by hand when the meaning of a stored artefact changes without any
 # configuration changing with it, for instance if the crop geometry were
 # reworked. It is part of every manifest, so bumping it invalidates everything.
-CODE_VERSION = 'pipeline-1'
+CODE_VERSION = 'pipeline-2'
 
 # Filled by configure().
 STORE = SimpleNamespace(local_dir='pipeline_cache', repo_id=None,
@@ -218,13 +218,13 @@ def get_or_compute(stage, manifest, compute, verbose=True):
     found = load(name)
     if found is not None:
         if verbose:
-            print('  %-28s read from the cache' % (stage + ':'))
+            print('  %s read from the store' % (stage + ':'))
         return found
     if verbose:
-        print('  %-28s not cached, computing' % (stage + ':'))
+        print('  %s not stored yet, computing' % (stage + ':'))
     arrays = compute()
     path = save(name, arrays)
     if verbose:
-        print('  %-28s stored as %s, %.1f MB'
+        print('  %s stored as %s, %.1f MB'
               % (stage + ':', name, os.path.getsize(path) / 1e6))
     return arrays

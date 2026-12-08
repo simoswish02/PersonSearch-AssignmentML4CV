@@ -25,15 +25,6 @@ the image, and a detector never returns a box that leaves the image, so an
 unclipped ground truth box is systematically harder to match than the same
 person clipped. Clipping is also what the Re-ID study did when it cut its
 crops, so the two stages agree on what a box is.
-
-The last section implements a small identity that turns out to matter a great
-deal: eval_search_prw computes similarity as feat_g.dot(feat_p) and never
-constrains the feature dimension. Handing it one-dimensional features whose
-value is the similarity therefore reproduces any similarity function at all,
-under the official matching, the official recall scaling and the official
-ranking, without touching a line of it. Called with a one-query query set it
-returns that query's average precision, which is what the per-query scores and
-the oracle experiments are built from.
 """
 
 import contextlib
@@ -68,6 +59,13 @@ class Gallery(object):
         for frame in iterator:
             self.annotations.append(_annotate(prw_root, frame))
 
+        # Where every frame is, and the frames and box of every identity.
+        self.position, self.occurrences = {}, {}
+        for f, anno in enumerate(self.annotations):
+            self.position[anno['img_name']] = f
+            for box, pid in zip(anno['boxes'], anno['pids']):
+                self.occurrences.setdefault(int(pid), {}).setdefault(f, box)
+
     def __len__(self):
         return len(self.annotations)
 
@@ -97,17 +95,6 @@ class QuerySet(object):
 
     def __len__(self):
         return len(self.annotations)
-
-
-class SingleQuery(object):
-    """A view of one entry of a query set, for the per-query calls below."""
-
-    def __init__(self, queries, position):
-        self.img_prefix = queries.img_prefix
-        self.annotations = [queries.annotations[position]]
-
-    def __len__(self):
-        return 1
 
 
 def _annotate(prw_root, frame):
@@ -174,7 +161,7 @@ def official_queries(prw_root):
 
 # --- Validation queries -----------------------------------------------------
 
-def validation_query_index(gallery, keep_pids=None, min_frames=2):
+def validation_query_index(gallery, min_frames=2):
     """Build a query set out of the ground truth of a gallery.
 
     The validation half of PRW ships no query folder, so the queries have to be
@@ -188,7 +175,7 @@ def validation_query_index(gallery, keep_pids=None, min_frames=2):
     for anno in gallery.annotations:
         frame = anno['img_name'][:-4]
         for box, pid in zip(anno['boxes'], anno['pids']):
-            if pid <= 0 or (keep_pids is not None and int(pid) not in keep_pids):
+            if pid <= 0:
                 continue
             rows.append({'pid': int(pid), 'frame': frame,
                          'cam': anno['cam_id'],
@@ -208,87 +195,13 @@ def validation_query_index(gallery, keep_pids=None, min_frames=2):
     return chosen.sort_values(['pid', 'cam']).reset_index(drop=True)
 
 
-def validation_queries(prw_root, gallery, keep_pids=None, name='validation'):
+def validation_queries(prw_root, gallery, name='validation'):
     """The validation query set, cut from the frames rather than read from disk."""
-    index = validation_query_index(gallery, keep_pids=keep_pids)
+    index = validation_query_index(gallery)
     return QuerySet(prw_root, index, name=name, crop_dir=None)
 
 
-def annotate_queries(queries, gallery):
-    """Add, to a query index, what the gallery says about each query.
-
-    n_gt_frames is the number of gallery frames other than the query's own that
-    contain the identity. It is the denominator of the recall the evaluator
-    scales every average precision by.
-    """
-    per_pid = {}
-    for anno in gallery.annotations:
-        for pid in set(int(p) for p in anno['pids']):
-            per_pid.setdefault(pid, set()).add(anno['img_name'])
-    index = queries.index.copy()
-    index['n_gt_frames'] = [
-        len(per_pid.get(int(row.pid), set()) - {row.frame + '.jpg'})
-        for row in index.itertuples()]
-    queries.index = index
-    return index
-
-
-# --- Special cases of the evaluation function -------------------------------
-
-def effective_iou_thresholds(gallery, queries):
-    """The IoU threshold the evaluator will actually apply, box by box.
-
-    The assignment states a match needs IoU above 0.5. The evaluator relaxes
-    that for small boxes, to min(0.5, wh / ((w + 10)(h + 10))), so a short
-    person is matched at a lower bar than a tall one. It is a deviation from
-    the stated protocol, it is in the provided code, and it is left alone; what
-    can be done is to measure how often it bites.
-    """
-    wanted = set(int(a['pids'][0]) for a in queries.annotations)
-    values = []
-    for anno in gallery.annotations:
-        for box, pid in zip(anno['boxes'], anno['pids']):
-            if int(pid) not in wanted:
-                continue
-            w, h = box[2] - box[0], box[3] - box[1]
-            values.append(min(0.5, (w * h) / ((w + 10) * (h + 10))))
-    return np.asarray(values)
-
-
-def special_cases(gallery, queries):
-    """Count, on this data, the special cases of the evaluation function.
-
-    It may not be edited, so the conditions it does not handle, or handles
-    differently from what the assignment states, are measured instead.
-    """
-    per_pid = {}
-    for anno in gallery.annotations:
-        for pid in set(int(p) for p in anno['pids']):
-            per_pid.setdefault(pid, set()).add(anno['img_name'])
-
-    absent = sum(not (per_pid.get(int(anno['pids'][0]), set())
-                      - {anno['img_name']})
-                 for anno in queries.annotations)
-
-    repeated = 0
-    wanted = set(int(a['pids'][0]) for a in queries.annotations)
-    for anno in gallery.annotations:
-        pids = [int(p) for p in anno['pids'] if int(p) in wanted]
-        repeated += len(pids) - len(set(pids))
-
-    relaxed = int((effective_iou_thresholds(gallery, queries) < 0.5).sum())
-
-    return pd.DataFrame([
-        {'Special case': 'query identity in no other gallery frame',
-         'Effect': 'division by zero', 'Occurrences': absent},
-        {'Special case': 'query identity annotated twice in a frame',
-         'Effect': 'only the first box is used', 'Occurrences': repeated},
-        {'Special case': 'very small annotated box',
-         'Effect': 'IoU threshold below 0.5', 'Occurrences': relaxed},
-    ]).set_index('Special case')
-
-
-# --- Scoring one query at a time --------------------------------------------
+# --- Calling the evaluation function ----------------------------------------
 
 def _quiet(fn, *args, **kwargs):
     """Run the evaluator without its three lines of printing."""
@@ -315,67 +228,16 @@ def assert_normalised(features, tolerance=2e-3):
     """Refuse features whose rows are not unit vectors.
 
     A query feature arrives as one vector and a gallery block as a matrix, so
-    both shapes are accepted. A single-column block is a similarity handed over
-    through the one-dimensional identity of this module rather than an
-    embedding, and is skipped.
+    both shapes are accepted.
     """
     for block in features:
         block = np.asarray(block, dtype=np.float32)
         if block.ndim == 1:
             block = block.reshape(1, -1)
-        if not block.size or block.shape[1] == 1:
+        if not block.size:
             continue
         norms = np.linalg.norm(block, axis=1)
         worst = float(np.abs(norms - 1).max())
         if worst > tolerance:
             raise ValueError('features are not L2-normalised, worst norm '
                              'deviates by %.4f' % worst)
-
-
-def score_one(evaluator, gallery, queries, position, similarities, dets,
-              det_thresh, ignore_cam_id=True):
-    """The average precision of a single query, under any similarity at all.
-
-    similarities is one array per gallery frame, aligned with the annotations,
-    holding this query's similarity to each detection in that frame. It is
-    handed to the evaluator as a one-column feature matrix against a query
-    feature of one, so that feat_g.dot(feat_p) reproduces it exactly. Nothing
-    else about the call differs from the batched one, so the number that comes
-    back is this query's average precision under the official protocol.
-    """
-    feats = [np.asarray(s, dtype=np.float32).reshape(-1, 1)
-             for s in similarities]
-    one = SingleQuery(queries, position)
-    try:
-        ret = _quiet(evaluator, gallery, one, dets, feats,
-                     [np.ones(1, dtype=np.float32)], det_thresh, ignore_cam_id)
-    except (ZeroDivisionError, IndexError) as e:
-        # The two unguarded paths of the evaluator. They are dormant on PRW,
-        # measured by special_cases(), but one bad query must not lose the run.
-        return {'ap': float('nan'), 'top1': float('nan'),
-                'error': type(e).__name__}
-    return {'ap': float(ret['mAP']), 'top1': float(ret['accs'][0]),
-            'error': None}
-
-
-def per_query(evaluator, gallery, queries, similarity_of, dets, det_thresh,
-              ignore_cam_id=True, desc='queries'):
-    """Score every query one at a time.
-
-    similarity_of(position) returns the per-frame similarity arrays for one
-    query. Returns the query index with the average precision and the top-1
-    flag of each query.
-    """
-    aps, top1, errors = [], [], []
-    for position in tqdm(range(len(queries)), desc=desc):
-        out = score_one(evaluator, gallery, queries, position,
-                        similarity_of(position), dets, det_thresh,
-                        ignore_cam_id)
-        aps.append(out['ap'])
-        top1.append(out['top1'])
-        errors.append(out['error'])
-    table = queries.index.copy()
-    table['ap'] = aps
-    table['top1'] = top1
-    table['error'] = errors
-    return table

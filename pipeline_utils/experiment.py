@@ -1,4 +1,4 @@
-"""Credentials, the two trained checkpoints, and the results registry.
+"""Credentials, the trained checkpoints, and the results registry.
 
 The pipeline trains nothing, so this module is much smaller than its
 counterparts in the two training packages. It finds the selected checkpoints
@@ -72,9 +72,8 @@ def fetch_weights(remote_path, dest_dir='weights', token=None, repo_id=None):
     """Download one published checkpoint, and return where it landed.
 
     The repository is public, so this works with no credentials at all, which
-    is what a local run needs. The two checkpoints are the ones the detector
-    and the Re-ID studies selected on their own validation splits; nothing here
-    reconsiders that choice.
+    is what a local run needs. The checkpoints are those selected on validation
+    by the detector and the Re-ID studies.
     """
     from huggingface_hub import hf_hub_download
     repo_id = repo_id or (CFG.hf_repo_id if CFG else None)
@@ -128,132 +127,11 @@ def save_results():
             print('  upload of the registry failed: %s' % e)
 
 
-def load_results():
-    """Reload the registry, from disk or from the Hub.
-
-    The registry is published next to the predictions, so that its numbers stay
-    with the files they come from.
-    """
-    if RESULTS_PATH.exists():
-        with open(RESULTS_PATH) as fh:
-            RESULTS.update(json.load(fh))
-        print('Loaded %d runs from %s' % (len(RESULTS), RESULTS_PATH))
-        return RESULTS
-    if CFG is not None:
-        from huggingface_hub import hf_hub_download
-        try:
-            path = hf_hub_download(repo_id=HF.repo_id, repo_type='model',
-                                   filename='%s/results.json' % CFG.hf_folder,
-                                   token=HF.token or False)
-            with open(path) as fh:
-                RESULTS.update(json.load(fh))
-            print('Loaded %d runs published by an earlier run' % len(RESULTS))
-            return RESULTS
-        except Exception:
-            pass
-    print('No saved results found, starting from an empty registry.')
-    return RESULTS
-
-
-def results_table(keys=None, results=None):
-    """The summary table of a set of runs, sorted by mAP."""
-    results = results if results is not None else RESULTS
-    keys = keys if keys is not None else list(results)
-    rows = []
-    for key in keys:
-        entry = results.get(key)
-        if not entry:
-            continue
-        rows.append({
-            'Run': key,
-            'Description': entry.get('description', ''),
-            'Split': entry.get('split', '-'),
-            'Detector': entry.get('detector', '-'),
-            'Confidence': entry.get('conf', float('nan')),
-            'Gallery boxes': entry.get('boxes', 0),
-            'mAP (%)': round(entry.get('mAP', 0) * 100, 2),
-            'Top-1 (%)': round(entry.get('top1', 0) * 100, 2),
-        })
-    return (pd.DataFrame(rows).set_index('Run')
-            .sort_values('mAP (%)', ascending=False))
-
-
-def paired_bootstrap(aps_a, aps_b, samples=2000, seed=42):
-    """A confidence interval on the mAP difference between two runs.
-
-    The queries are resampled once and both runs are re-scored on that
-    resample, because the two were scored on the same queries and pairing is
-    what makes the interval narrow enough to say anything. The procedure is the
-    one the Re-ID study used, repeated here rather than imported so that this
-    package stays free of torch and a cached run needs no framework at all.
-    """
-    aps_a, aps_b = np.asarray(aps_a, float), np.asarray(aps_b, float)
-    if len(aps_a) != len(aps_b) or not len(aps_a):
-        return None
-    rng = np.random.default_rng(seed)
-    n = len(aps_a)
-    draws = [float(aps_a[idx].mean() - aps_b[idx].mean())
-             for idx in (rng.integers(0, n, n) for _ in range(samples))]
-    low, high = np.percentile(draws, [2.5, 97.5])
-    return {'difference': float(aps_a.mean() - aps_b.mean()),
-            'low': float(low), 'high': float(high),
-            'separated': bool(low > 0 or high < 0)}
-
-
-def choose_on_quality_then_cost(run_keys, costs, results=None, verbose=True):
-    """Return the run that ships: the best one, unless a cheaper one ties it.
-
-    Ranking by validation score alone would hand the pipeline to whichever
-    configuration won by a tenth of a point, however much it cost to run. When
-    the paired interval over the per-query scores straddles zero the two are not
-    distinguishable on this data, and spending several times the latency to buy
-    a difference that is indistinguishable from noise is not a trade worth
-    making. So a tie is broken on cost, and the reasoning is printed rather than
-    applied silently.
-    """
-    results = results if results is not None else RESULTS
-    ordered = sorted(run_keys, key=lambda k: -results[k].get('mAP', 0))
-    winner = ordered[0]
-    for challenger in ordered[1:]:
-        if costs[challenger] >= costs[winner]:
-            continue
-        gap = paired_bootstrap(*_aligned(results[winner].get('aps'),
-                                         results[challenger].get('aps')))
-        if gap is None or gap['separated']:
-            continue
-        if verbose:
-            print('  %s leads %s by %+.2f pp, 95%% interval [%+.2f, %+.2f], '
-                  'which straddles zero'
-                  % (winner, challenger, gap['difference'] * 100,
-                     gap['low'] * 100, gap['high'] * 100))
-            print('  the two are tied, so the cheaper one ships: %s at %.0f ms '
-                  'per frame against %.0f' % (challenger, costs[challenger],
-                                              costs[winner]))
-        winner = challenger
-    if verbose and winner == ordered[0]:
-        print('  %s wins outright, no tie to break' % winner)
-    return winner
-
-
-def _aligned(aps_a, aps_b):
-    """Two per-query score lists as arrays, with the unscored positions gone."""
-    a = np.asarray(aps_a, dtype=float)
-    b = np.asarray(aps_b, dtype=float)
-    keep = ~(np.isnan(a) | np.isnan(b))
-    return a[keep], b[keep]
-
-
-# --- Cost -------------------------------------------------------------------
-
-def cost_table(rows):
-    """Assemble the runtime budget, one row per stage.
-
-    Each row gives the cost of one unit, how many units the test split holds,
-    and therefore how long that stage takes end to end. Written as a table
-    rather than as prose because the interesting comparison is between the
-    rows.
-    """
-    table = pd.DataFrame(rows).set_index('Stage')
-    table['total_minutes'] = (table['ms'] * table['units'] / 60000.0).round(2)
-    table['ms'] = table['ms'].round(3)
-    return table
+def results_table(keys):
+    """The summary table of a set of runs, in the order given."""
+    return pd.DataFrame([
+        {'System': RESULTS[key]['description'],
+         'Boxes': RESULTS[key]['boxes'],
+         'mAP (%)': round(RESULTS[key]['mAP'] * 100, 2),
+         'Top-1 (%)': round(RESULTS[key]['top1'] * 100, 2)}
+        for key in keys]).set_index('System')

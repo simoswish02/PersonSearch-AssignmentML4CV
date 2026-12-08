@@ -9,8 +9,6 @@ suppression threshold to choose. A few pairs of almost coincident boxes remain
 in its output; drop_duplicates removes the lower-scoring box of each pair.
 """
 
-import time
-
 import numpy as np
 import pandas as pd
 from tqdm.auto import tqdm
@@ -28,40 +26,32 @@ def load_detector(weights_path):
     return YOLO(weights_path)
 
 
-def run_detection(weights_path, prw_root, frame_names, imgsz=640, conf=0.01,
-                  iou=0.90, max_det=300, batch=16, device=None,
-                  desc='detecting'):
-    """Detect over a list of frames and return one (n, 5) array per frame.
-
-    The columns are x1, y1, x2, y2, score, which is the order _compute_iou in
-    the evaluator uses. Its docstring says x1, x2, y1, y2; the docstring is
-    wrong and the code is right.
-    """
+def run_detection(weights_path, prw_root, frame_names, imgsz, conf, iou,
+                  max_det, batch=16, desc='detecting'):
+    """Detect over a list of frames and return one (n, 5) array per frame."""
     import os
     import torch
 
     model = load_detector(weights_path)
-    if device is None:
-        device = 0 if torch.cuda.is_available() else 'cpu'
+    device = 0 if torch.cuda.is_available() else 'cpu'
     paths = [os.path.join(prw_root, 'frames', f + '.jpg') for f in frame_names]
 
-    out, elapsed = [], 0.0
+    out = []
     for start in tqdm(range(0, len(paths), batch), desc=desc):
-        chunk = paths[start:start + batch]
-        began = time.time()
-        results = model.predict(source=chunk, imgsz=imgsz, conf=conf, iou=iou,
-                                max_det=max_det, device=device, classes=[0],
-                                verbose=False)
-        elapsed += time.time() - began
-        for result in results:
-            boxes = result.boxes
-            if boxes is None or len(boxes) == 0:
-                out.append(np.zeros((0, 5), dtype=np.float32))
-                continue
-            xyxy = boxes.xyxy.cpu().numpy().astype(np.float32)
-            score = boxes.conf.cpu().numpy().astype(np.float32)[:, None]
-            out.append(np.concatenate([xyxy, score], axis=1))
-    return out, 1000.0 * elapsed / max(1, len(paths))
+        results = model.predict(source=paths[start:start + batch], imgsz=imgsz,
+                                conf=conf, iou=iou, max_det=max_det,
+                                device=device, classes=[0], verbose=False)
+        out.extend(boxes_of(result) for result in results)
+    return out
+
+
+def boxes_of(result):
+    """One ultralytics result as an array of x1, y1, x2, y2, score."""
+    if result.boxes is None or len(result.boxes) == 0:
+        return np.zeros((0, 5), dtype=np.float32)
+    xyxy = result.boxes.xyxy.cpu().numpy()
+    score = result.boxes.conf.cpu().numpy()[:, None]
+    return np.concatenate([xyxy, score], axis=1).astype(np.float32)
 
 
 # --- Filtering the stored boxes ---------------------------------------------
@@ -211,14 +201,14 @@ def error_summary(gallery, dets):
     return pd.DataFrame([
         {'Kind': 'detected', 'Boxes': totals['hit'],
          'Per frame': round(totals['hit'] / frame_count, 2),
-         'Meaning': 'a ground truth person claimed by its best box'},
+         'Meaning': 'annotated people matched by a box'},
         {'Kind': 'missed', 'Boxes': totals['missed'],
          'Per frame': round(totals['missed'] / frame_count, 2),
-         'Meaning': 'a person no box reached, the recall the AP is scaled by'},
+         'Meaning': 'annotated people matched by no box'},
         {'Kind': 'duplicate', 'Boxes': totals['duplicate'],
          'Per frame': round(totals['duplicate'] / frame_count, 2),
-         'Meaning': 'a second box on an already claimed person, scored wrong'},
+         'Meaning': 'further boxes on a person already matched'},
         {'Kind': 'spurious', 'Boxes': totals['spurious'],
          'Per frame': round(totals['spurious'] / frame_count, 2),
-         'Meaning': 'a box on nobody, a distractor in the gallery'},
+         'Meaning': 'boxes that match no annotated person'},
     ]).set_index('Kind')

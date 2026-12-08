@@ -1,19 +1,24 @@
-"""The two expensive stages, wrapped so the notebook asks for results, not work.
+"""The stages of a pipeline, read from the store or computed.
 
-Every function here has the same shape: describe the artefact with a manifest,
-ask the store for it, and run a model only if the store has never seen it. That
+Every function here has the same shape: describe the result with a manifest,
+ask the store for it, and run a model only if the store does not have it. That
 is what lets the notebook run without an accelerator once the predictions have
-been published.
+been published. A result that is missing and cannot be computed on the current
+machine raises NotCached, which says so in one sentence.
 
-It is also where the guard lives. If an artefact is missing and the machine has
-no accelerator, or no ultralytics, or no checkpoint, the failure should say so
-in one sentence rather than as a stack trace three frames deep in a data
-loader.
+A detector is described by a dictionary with key, remote and imgsz, a Re-ID
+model by one with run, remote and arch. The notebook keeps one of each for
+every pipeline in its configuration.
 """
+
+import hashlib
 
 import numpy as np
 
 from . import cache
+from . import detect
+from . import experiment
+from . import search
 
 
 class NotCached(RuntimeError):
@@ -23,9 +28,9 @@ class NotCached(RuntimeError):
 def _require(condition, what):
     if not condition:
         raise NotCached(
-            '%s is not in the cache and cannot be computed here. Run this '
-            'notebook once on a machine with a GPU and a HuggingFace token so '
-            'that it is published, or attach the published cache.' % what)
+            '%s is not in the store and cannot be computed here. Run the '
+            'notebook once on a machine with a GPU and a HuggingFace token, so '
+            'that it is published.' % what)
 
 
 def _installed(package):
@@ -35,134 +40,148 @@ def _installed(package):
 
 # --- Stage one --------------------------------------------------------------
 
-def detection_manifest(cfg, detector, split, frames):
-    return {'detector': detector['key'], 'weights': detector['remote'],
-            'imgsz': detector['imgsz'], 'split': split,
-            'conf': cfg.conf_store, 'iou': cfg.iou_store,
-            'max_det': cfg.max_det, 'frames': len(frames)}
-
-
 def detections(cfg, prw_root, detector, split, frames):
-    """The detection pass over one split, read from the store or computed.
+    """The boxes of one detector over one split, without the duplicates.
 
     The boxes are stored above a confidence lower than every threshold of
     interest. The checkpoint is downloaded only if the detector has to run.
     """
-    manifest = detection_manifest(cfg, detector, split, frames)
+    manifest = {'detector': detector['key'], 'weights': detector['remote'],
+                'imgsz': detector['imgsz'], 'split': split,
+                'conf': cfg.conf_store, 'iou': cfg.iou_store,
+                'max_det': cfg.max_det, 'frames': len(frames)}
 
     def compute():
-        from . import detect, experiment
         _require(_installed('ultralytics'), 'the detection pass for ' + split)
         weights = experiment.fetch_weights(detector['remote'],
                                            str(cfg.weights_dir))
-        dets, ms_per_frame = detect.run_detection(
+        dets = detect.run_detection(
             weights, prw_root, frames, imgsz=detector['imgsz'],
             conf=cfg.conf_store, iou=cfg.iou_store, max_det=cfg.max_det,
             batch=cfg.det_batch, desc='%s on %s' % (detector['key'], split))
         counts, boxes = cache.pack_ragged(dets, dtype=np.float32, width=5)
-        return {'counts': counts, 'boxes': boxes,
-                'ms_per_frame': np.asarray([ms_per_frame], dtype=np.float32)}
+        return {'counts': counts, 'boxes': boxes}
 
-    arrays = cache.get_or_compute('detections', manifest, compute)
-    return (cache.unpack_ragged(arrays['counts'], arrays['boxes']),
-            float(arrays['ms_per_frame'][0]))
+    arrays = cache.get_or_compute('detections_%s_%s' % (detector['key'], split),
+                                  manifest, compute)
+    raw = cache.unpack_ragged(arrays['counts'], arrays['boxes'])
+    return detect.drop_duplicates(raw, cfg.conf_store, cfg.iou_store)
 
 
 # --- Stage two --------------------------------------------------------------
 
-def embedding_manifest(cfg, detector, split, padding, flip, box_key):
-    return {'reid': cfg.reid_run, 'detector': detector['key'], 'split': split,
-            'imgsz': detector['imgsz'], 'padding': padding, 'flip': bool(flip),
-            'crop': [cfg.crop_height, cfg.crop_width], 'dim': cfg.embed_dim,
-            'conf_embed': cfg.conf_store, 'iou': cfg.iou_store,
-            'boxes': box_key}
+def load_reid(cfg, spec, device):
+    """One Re-ID model with its preprocessing, as the functions below take it.
 
-
-def box_fingerprint(boxes):
-    """A hash of the exact box set an embedding artefact was computed from.
-
-    Embeddings are only meaningful against the boxes they were cut from, and
-    the two are stored separately, so the boxes are fingerprinted and the
-    fingerprint goes in the embedding's manifest. A detection artefact that
-    changed for any reason at all therefore addresses different embeddings.
+    The model is not needed when the stored embeddings are used, so a missing
+    framework is not an error.
     """
-    import hashlib
+    model, transform = None, None
+    try:
+        from reid_utils import dataset
+        from reid_utils import model as arch
+        weights = experiment.fetch_weights(spec['remote'], str(cfg.weights_dir))
+        model = arch.build_model(spec['arch'], pretrain_path=weights,
+                                 device=device,
+                                 img_size=(cfg.crop_height, cfg.crop_width))
+        model.eval()
+        _, transform = dataset.build_transforms(cfg.crop_height, cfg.crop_width)
+        print('%s: %.1f M parameters, embedding dimension %d'
+              % (spec['display'], arch.param_stats(model)[0] / 1e6,
+                 model.in_planes))
+    except ImportError as e:
+        print('%s is not loaded (%s): the stored embeddings are used.'
+              % (spec['display'], e))
+    return {'spec': spec, 'model': model, 'transform': transform,
+            'device': device}
+
+
+def _reid_manifest(cfg, reid):
+    return {'reid': reid['spec']['run'], 'weights': reid['spec']['remote'],
+            'crop': [cfg.crop_height, cfg.crop_width]}
+
+
+def _fingerprint(boxes):
+    """A hash of the exact boxes a set of embeddings was computed from.
+
+    The embeddings and the boxes are stored separately, so the hash goes in the
+    manifest: boxes that changed for any reason ask for other embeddings.
+    """
     flat = np.ascontiguousarray(np.asarray(boxes, dtype=np.float32))
     return hashlib.sha1(flat.tobytes()).hexdigest()[:12]
 
 
-def embeddings(cfg, prw_root, detector, split, frames, boxes_per_frame,
-               model=None, transform=None, device='cpu', padding=0.0,
-               flip=False):
-    """Embed one box set, cached. Returns the flat counts and half-precision rows."""
-    _, flat = cache.pack_ragged(boxes_per_frame, dtype=np.float32, width=5)
-    manifest = embedding_manifest(cfg, detector, split, padding, flip,
-                                  box_fingerprint(flat))
+def query_features(cfg, queries, reid):
+    """The embeddings of a query set, one unit vector per query.
 
-    def compute():
-        from . import embed
-        _require(model is not None,
-                 'the embeddings for %s at padding %.2f' % (split, padding))
-        got_counts, values = embed.embed_detections(
-            model, prw_root, frames, boxes_per_frame, transform,
-            batch_size=cfg.reid_batch, padding=padding, flip=flip,
-            device=device, workers=cfg.workers, use_amp=cfg.use_amp,
-            desc='%s crops on %s' % (cfg.reid_run, split))
-        return {'counts': got_counts, 'feats': values}
-
-    arrays = cache.get_or_compute(
-        'embeddings_%s_%s' % (detector['key'], split), manifest, compute)
-    return arrays['counts'], arrays['feats']
-
-
-def query_manifest(cfg, queries, padding, flip):
-    return {'reid': cfg.reid_run, 'queries': queries.name,
-            'count': len(queries), 'padding': padding, 'flip': bool(flip),
-            'crop': [cfg.crop_height, cfg.crop_width], 'dim': cfg.embed_dim,
-            'from_files': queries.crop_dir is not None}
-
-
-def query_features(cfg, queries, model=None, transform=None, device='cpu',
-                   padding=0.0, flip=False):
-    """Embed a query set, cached.
-
-    The queries are left unpadded whatever the gallery does: the official ones
-    are hand drawn and the validation ones are ground truth, so both already
-    have the geometry the Re-ID model was trained on. Padding exists to make a
-    detector box look like a ground truth box, and a ground truth box needs no
-    help.
+    The queries are never padded: they are not detected, so they already have
+    the geometry the model was trained on.
     """
-    manifest = query_manifest(cfg, queries, padding, flip)
+    manifest = dict(_reid_manifest(cfg, reid), queries=queries.name,
+                    count=len(queries))
 
     def compute():
         from . import embed
-        _require(model is not None,
-                 'the query features for ' + queries.name)
-        values = embed.embed_queries(model, queries, transform,
-                                     batch_size=cfg.reid_batch, flip=flip,
-                                     device=device, workers=cfg.workers,
-                                     use_amp=cfg.use_amp,
-                                     desc='%s queries' % queries.name)
-        return {'feats': values}
+        _require(reid['model'] is not None, 'the features of ' + queries.name)
+        return {'feats': embed.embed_queries(
+            reid['model'], queries, reid['transform'],
+            batch_size=cfg.reid_batch, device=reid['device'],
+            workers=cfg.workers, use_amp=cfg.use_amp,
+            desc='%s queries' % queries.name)}
 
-    values = cache.get_or_compute('queryfeats_%s' % queries.name, manifest,
-                                  compute)['feats']
-    # Read back as unit vectors in single precision: rounding to half breaks
-    # the norm in the fourth decimal and the evaluator checks nothing.
-    values = np.asarray(values, dtype=np.float32)
-    norms = np.linalg.norm(values, axis=1, keepdims=True)
-    return values / np.maximum(norms, 1e-12)
+    from .embed import renormalise
+    stage = 'queries_%s_%s' % (reid['spec']['run'], queries.name)
+    return renormalise(cache.get_or_compute(stage, manifest, compute)['feats'])
 
 
-# --- Assembling a bank ------------------------------------------------------
+def bank(cfg, prw_root, source, reid, split, frames, dets, padding=0.0):
+    """Every box of one split with its embedding, ready for any confidence.
 
-def bank(cfg, prw_root, detector, split, frames, dets, model=None,
-         transform=None, device='cpu', padding=0.0, flip=False):
-    """Every box of one split with its embedding, ready for any confidence."""
-    from . import search
-
-    counts, feats = embeddings(cfg, prw_root, detector, split, frames, dets,
-                               model=model, transform=transform, device=device,
-                               padding=padding, flip=flip)
+    source names where the boxes come from, a detector or the annotations.
+    """
     _, boxes = cache.pack_ragged(dets, dtype=np.float32, width=5)
-    return search.build_bank(frames, counts, boxes, feats)
+    manifest = dict(_reid_manifest(cfg, reid), source=source, split=split,
+                    padding=padding, boxes=_fingerprint(boxes))
+
+    def compute():
+        from . import embed
+        _require(reid['model'] is not None,
+                 'the embeddings of %s on %s' % (source, split))
+        counts, feats = embed.embed_detections(
+            reid['model'], prw_root, frames, dets, reid['transform'],
+            batch_size=cfg.reid_batch, padding=padding, device=reid['device'],
+            workers=cfg.workers, use_amp=cfg.use_amp,
+            desc='%s on %s' % (reid['spec']['run'], split))
+        return {'counts': counts, 'feats': feats}
+
+    stage = 'embeddings_%s_%s_%s' % (reid['spec']['run'], source, split)
+    arrays = cache.get_or_compute(stage, manifest, compute)
+    return search.build_bank(frames, arrays['counts'], boxes, arrays['feats'])
+
+
+# --- Cost -------------------------------------------------------------------
+
+def benchmark(cfg, prw_root, detector, reid, frames, conf, padding):
+    """Size, operations and time per frame of a pipeline, stored once measured.
+
+    The times are those of a GPU, so without one only a stored measurement can
+    be returned.
+    """
+    manifest = dict(_reid_manifest(cfg, reid), detector=detector['key'],
+                    imgsz=detector['imgsz'], frames=len(frames), conf=conf,
+                    padding=padding)
+
+    def compute():
+        _require(reid['model'] is not None and str(reid['device']) != 'cpu',
+                 'the benchmark of ' + detector['key'])
+        from . import cost
+        weights = experiment.fetch_weights(detector['remote'],
+                                           str(cfg.weights_dir))
+        measured = cost.measure(cfg, prw_root, weights, detector['imgsz'], reid,
+                                frames, conf, padding)
+        return dict((k, np.asarray(v, dtype=np.float64))
+                    for k, v in measured.items())
+
+    stage = 'benchmark_%s_%s' % (detector['key'], reid['spec']['run'])
+    arrays = cache.get_or_compute(stage, manifest, compute)
+    return dict((k, float(v)) for k, v in arrays.items())

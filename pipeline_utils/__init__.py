@@ -2,10 +2,8 @@
 
 Submodules
 ----------
-protocol   : the objects the provided evaluator expects, the official and the
-             validation query sets, the measured reading of the evaluator's
-             unguarded paths, and the identity that lets any similarity be
-             scored by the evaluator without editing it.
+protocol   : the objects the provided evaluator expects, and the official and
+             the validation query sets.
 detect     : running the detector once at a low confidence; detection metrics
              against the ground truth; the per-frame error breakdown behind the
              qualitative figures.
@@ -13,14 +11,13 @@ embed      : cropping detections and embedding them in batches that cross frame
              boundaries, with the evaluation transform of the Re-ID study.
 cache      : the content-addressed store of the predictions, local first and on
              the HuggingFace Hub second.
-stages     : the two stages, read from the store or computed.
+stages     : the stages of a pipeline, read from the store or computed.
 search     : composing the two stages, sweeping the confidence on validation,
-             the oracles, and the ranked lists the evaluator does not return.
-experiment : credentials, the two selected checkpoints, the results registry
-             and the runtime budget.
+             the perfect stages, and the rankings the evaluator does not return.
+cost       : parameters, operations and time per frame of a pipeline.
+experiment : credentials, the trained checkpoints and the results registry.
 plots      : matplotlib figures, one function per figure.
-interactive: the ipywidgets viewers, and the static figures that stand in for
-             them in a saved notebook.
+interactive: the ipywidgets viewers, and the choice of the examples shown.
 
 Import them explicitly, the way the other three notebooks do:
 
@@ -30,6 +27,7 @@ Import them explicitly, the way the other three notebooks do:
     from pipeline_utils import cache
     from pipeline_utils import search
     from pipeline_utils import stages
+    from pipeline_utils import cost
     from pipeline_utils import experiment as exp
     from pipeline_utils import plots as viz
     from pipeline_utils import interactive as ui
@@ -44,5 +42,5 @@ scipy, scikit-learn, PIL, matplotlib and tqdm, and nothing else; detect and
 embed additionally need torch, torchvision, albumentations and ultralytics, but
 only inside the functions that actually run a model, so a cached run on a
 machine with none of them installed still imports and executes everything.
-interactive needs ipywidgets, and says so instead of failing when it is absent.
+interactive needs ipywidgets.
 """

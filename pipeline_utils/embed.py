@@ -120,21 +120,18 @@ def _identity(batch):
 
 # --- Embedding --------------------------------------------------------------
 
-def _forward(model, batch, device, flip, use_amp):
-    """One forward pass, optionally averaged with its mirror, L2-normalised."""
+def forward(model, batch, use_amp):
+    """One forward pass, L2-normalised."""
     import torch
     import torch.nn.functional as F
     with torch.autocast('cuda', enabled=use_amp and torch.cuda.is_available()):
         out = model(batch)
-        if flip:
-            out = out.float() + model(torch.flip(batch, dims=[3])).float()
     return F.normalize(out.float(), p=2, dim=1)
 
 
 def embed_detections(model, prw_root, frame_names, dets, transform,
-                     batch_size=128, padding=0.0, flip=False, device='cpu',
-                     workers=2, use_amp=True, dtype=np.float16,
-                     desc='embedding'):
+                     batch_size=128, padding=0.0, device='cpu', workers=2,
+                     use_amp=True, dtype=np.float16, desc='embedding'):
     """Embed every stored detection, frame by frame, and return them flat.
 
     Returns the per-frame counts and one (total boxes, dimension) array in half
@@ -160,8 +157,8 @@ def embed_detections(model, prw_root, frame_names, dets, transform,
         for batch in tqdm(loader, desc=desc, total=len(chunks)):
             if not len(batch):
                 continue
-            feats = _forward(model, batch.to(device, non_blocking=True),
-                             device, flip, use_amp)
+            feats = forward(model, batch.to(device, non_blocking=True),
+                            use_amp)
             gathered.append(feats.cpu().numpy().astype(dtype))
 
     width = gathered[0].shape[1] if gathered else 0
@@ -199,7 +196,7 @@ class _CropList(object):
         return self.transform(image=image)['image']
 
 
-def embed_queries(model, queries, transform, batch_size=128, flip=False,
+def embed_queries(model, queries, transform, batch_size=128,
                   device='cpu', workers=2, use_amp=True, dtype=np.float16,
                   desc='queries'):
     """Embed the query crops. One row per query, in the query set's order."""
@@ -214,8 +211,8 @@ def embed_queries(model, queries, transform, batch_size=128, flip=False,
     gathered = []
     with torch.no_grad():
         for batch in tqdm(loader, desc=desc):
-            feats = _forward(model, batch.to(device, non_blocking=True),
-                             device, flip, use_amp)
+            feats = forward(model, batch.to(device, non_blocking=True),
+                            use_amp)
             gathered.append(feats.cpu().numpy().astype(dtype))
     return (np.concatenate(gathered, axis=0) if gathered
             else np.zeros((0, 0), dtype=dtype))

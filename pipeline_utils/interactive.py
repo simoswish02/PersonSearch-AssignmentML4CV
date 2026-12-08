@@ -1,157 +1,128 @@
-"""Interactive viewers, and the static figures that stand in for them.
+"""The ipywidgets viewers, and the choice of the examples in the figures.
 
-The assignment is explicit that points one and two are scored exclusively on
-what is displayed in the notebook, and no further code will be run. An
-ipywidgets viewer does not survive being saved: its output area is empty in the
-stored file and only comes back when somebody executes the cell. Every viewer
-here is therefore paired with a static rendering of the same thing, the static
-figures are drawn first, and the viewer is an addition for whoever does run the
-notebook rather than the way the results are presented.
-
-The viewers redraw a whole figure per interaction, which is slower than
-updating an artist in place but keeps the drawing code shared with the static
-path, so the two can never drift apart.
+A viewer works only while the notebook is running: its output is empty in the
+saved file. Each one is therefore paired with a static figure, drawn by the
+same plotting functions.
 """
 
 from . import detect
 from . import plots as viz
 
 
-def available():
-    """Whether ipywidgets can be used in this kernel."""
-    try:
-        import ipywidgets  # noqa: F401
-        return True
-    except Exception:
-        return False
+# --- Choosing the examples --------------------------------------------------
+
+def pick_examples(table, n=2):
+    """The n queries with the highest AP, then n around the median."""
+    ordered = [int(i) for i in table.sort_values('ap', ascending=False).index]
+    middle = len(ordered) // 2
+    return ordered[:n] + ordered[middle:middle + n]
 
 
-def _unavailable(what):
-    print('ipywidgets is not available, so the %s is not shown. The static '
-          'figures above carry the same content.' % what)
+def hardest_queries(table, n=6):
+    """The n queries with the lowest AP."""
+    return [int(i) for i in table.sort_values('ap').index[:n]]
 
 
-# --- Browsing the ranked results -------------------------------------------
+def largest_losses(table, other, n=3):
+    """The n queries whose AP drops the most from one pipeline to another."""
+    loss = (table['ap'] - other['ap']).sort_values(ascending=False)
+    return [int(i) for i in loss.index[:n]]
 
-def pick_examples(table, n_good=2, n_middling=2, n_bad=2):
-    """Positions of a few representative queries, best to worst.
 
-    The selection is deterministic: the highest scoring, the ones nearest the
-    median, and the lowest scoring that were at least scorable. Showing only
-    successes would be dishonest and showing only failures uninformative.
+def worst_frames(gallery, dets, kind='missed', n=2):
+    """The n frames with the most detection errors of one kind."""
+    counts = [len(detect.frame_errors(anno, det)[kind])
+              for anno, det in zip(gallery.annotations, dets)]
+    return sorted(range(len(counts)), key=lambda i: -counts[i])[:n]
+
+
+# --- The viewers ------------------------------------------------------------
+
+def _show(draw, **controls):
+    """Display a figure redrawn at every change of its controls."""
+    import ipywidgets as widgets
+    from IPython.display import display
+    import matplotlib.pyplot as plt
+
+    def redraw(**values):
+        fig = draw(**values)
+        plt.show()
+        plt.close(fig)
+
+    display(widgets.interactive(redraw, **controls))
+
+
+def _slider(description, low, high, value, width='70%'):
+    import ipywidgets as widgets
+    return widgets.IntSlider(min=low, max=high, value=value,
+                             description=description, continuous_update=False,
+                             style={'description_width': 'initial'},
+                             layout=widgets.Layout(width=width))
+
+
+def _checkbox(description):
+    import ipywidgets as widgets
+    return widgets.Checkbox(value=False, description=description,
+                            style={'description_width': 'initial'})
+
+
+def query_browser(prw_root, queries, records, table, top_k=4, max_top_k=8):
+    """Browse the queries of one pipeline, from the highest AP to the lowest."""
+    ordered = [int(i) for i in table.sort_values('ap', ascending=False).index]
+    failed = [i for i in ordered if not table.loc[i, 'top1']]
+
+    def draw(query, shown, only_failed):
+        pool = failed if only_failed and failed else ordered
+        position = pool[min(query, len(pool) - 1)]
+        return viz.plot_ranked_scenes(
+            prw_root, queries, {'': records}, position, top_k=shown,
+            title='Query %d, identity %d, camera %d, AP %.1f%%'
+                  % (position, table.loc[position, 'pid'],
+                     table.loc[position, 'cam'],
+                     100 * table.loc[position, 'ap']))
+
+    _show(draw, query=_slider('Query:', 0, len(ordered) - 1, 0),
+          shown=_slider('Results:', 1, max_top_k, top_k, '40%'),
+          only_failed=_checkbox('only queries with a wrong first result'))
+
+
+def pipeline_browser(prw_root, queries, runs, top_k=4, max_top_k=8):
+    """Browse the queries of two pipelines, one above the other.
+
+    runs maps the name of each pipeline to its table and its rankings. The
+    queries are sorted by how much AP the second pipeline loses on the first.
     """
-    frame = table.dropna(subset=['ap']).sort_values('ap', ascending=False)
-    if not len(frame):
-        return []
-    positions = list(frame.index[:n_good])
-    middle = len(frame) // 2
-    positions += list(frame.index[middle:middle + n_middling])
-    positions += list(frame.index[-n_bad:])
-    seen, unique = set(), []
-    for p in positions:
-        if p not in seen:
-            seen.add(p)
-            unique.append(int(p))
-    return unique
+    names = list(runs)
+    first, second = (runs[name][0] for name in names)
+    ordered = largest_losses(first, second, n=len(first))
+    changed = [i for i in ordered
+               if first.loc[i, 'top1'] != second.loc[i, 'top1']]
+
+    def draw(query, shown, only_different):
+        pool = changed if only_different and changed else ordered
+        position = pool[min(query, len(pool) - 1)]
+        labels = ['%s, AP %.1f%%' % (name, 100 * runs[name][0].loc[position, 'ap'])
+                  for name in names]
+        return viz.plot_ranked_scenes(
+            prw_root, queries,
+            {label: runs[name][1] for label, name in zip(labels, names)},
+            position, top_k=shown,
+            title='Query %d, identity %d, camera %d'
+                  % (position, first.loc[position, 'pid'],
+                     first.loc[position, 'cam']))
+
+    _show(draw, query=_slider('Query:', 0, len(ordered) - 1, 0),
+          shown=_slider('Results:', 1, max_top_k, top_k, '40%'),
+          only_different=_checkbox('only queries with a different top-1'))
 
 
-def query_browser(prw_root, queries, records, table, default_top_k=5,
-                  max_top_k=10):
-    """A slider over the queries, showing the scenes their top matches came from."""
-    if not available():
-        return _unavailable('query browser')
-    import ipywidgets as widgets
-    from IPython.display import display
-    import matplotlib.pyplot as plt
+def detector_browser(prw_root, gallery, dets):
+    """Browse the frames, from the one with the most missed people."""
+    ordered = worst_frames(gallery, dets, n=len(dets))
 
-    ordered = table.sort_values('ap', ascending=False)
-    failures = [int(i) for i in ordered.index if ordered.loc[i, 'top1'] != 1]
+    def draw(frame):
+        position = ordered[frame]
+        return viz.plot_frame_errors(prw_root, gallery.annotations[position],
+                                     dets[position])
 
-    def draw(rank, top_k, only_failures):
-        pool = failures if (only_failures and failures) else list(ordered.index)
-        position = int(pool[min(rank, len(pool) - 1)])
-        row = table.loc[position]
-        caption = ('query %d of %d, identity %d, camera %d, AP %.2f%%, '
-                   'top-1 %s, %d gallery frames hold this person'
-                   % (position, len(table), row['pid'], row['cam'],
-                      row['ap'] * 100,
-                      'correct' if row['top1'] == 1 else 'wrong',
-                      row.get('n_gt_frames', -1)))
-        fig = viz.plot_ranked_scenes(prw_root, queries, records, position,
-                                     top_k=top_k, title=caption)
-        plt.show()
-        plt.close(fig)
-
-    controls = widgets.interactive(
-        draw,
-        rank=widgets.IntSlider(min=0, max=len(table) - 1, step=1, value=0,
-                               description='Query rank:',
-                               style={'description_width': 'initial'},
-                               continuous_update=False,
-                               layout=widgets.Layout(width='70%')),
-        top_k=widgets.IntSlider(min=1, max=max_top_k, step=1,
-                                value=default_top_k, description='Top-K:',
-                                style={'description_width': 'initial'},
-                                continuous_update=False,
-                                layout=widgets.Layout(width='40%')),
-        only_failures=widgets.Checkbox(value=False,
-                                       description='only queries whose rank 1 '
-                                                   'is wrong'))
-    display(controls)
-
-
-def detector_browser(prw_root, gallery, dets, sort_by='missed'):
-    """A slider over frames, showing what the detector got right and wrong."""
-    if not available():
-        return _unavailable('detector browser')
-    import ipywidgets as widgets
-    from IPython.display import display
-    import matplotlib.pyplot as plt
-
-    breakdown = []
-    for i, (anno, det) in enumerate(zip(gallery.annotations, dets)):
-        parts = detect.frame_errors(anno, det)
-        breakdown.append((i, len(parts['missed']), len(parts['spurious']),
-                          len(parts['duplicate'])))
-    column = {'missed': 1, 'spurious': 2, 'duplicate': 3}[sort_by]
-    ordered = [row[0] for row in sorted(breakdown, key=lambda r: -r[column])]
-
-    def draw(rank):
-        position = ordered[rank]
-        anno, det = gallery.annotations[position], dets[position]
-        parts = detect.frame_errors(anno, det)
-        title = ('%s: %d annotated, %d detected, %d missed, %d duplicate, '
-                 '%d spurious' % (anno['img_name'], len(anno['boxes']),
-                                  len(parts['hit']), len(parts['missed']),
-                                  len(parts['duplicate']),
-                                  len(parts['spurious'])))
-        fig = viz.plot_frame_errors(prw_root, anno, det, parts, title=title)
-        plt.show()
-        plt.close(fig)
-
-    controls = widgets.interactive(
-        draw,
-        rank=widgets.IntSlider(min=0, max=len(ordered) - 1, step=1, value=0,
-                               description='Frame, worst %s first:' % sort_by,
-                               style={'description_width': 'initial'},
-                               continuous_update=False,
-                               layout=widgets.Layout(width='70%')))
-    display(controls)
-
-
-def worst_frames(gallery, dets, kind='missed', n=6):
-    """The positions of the frames with the most errors of one kind."""
-    scored = []
-    for i, (anno, det) in enumerate(zip(gallery.annotations, dets)):
-        parts = detect.frame_errors(anno, det)
-        scored.append((len(parts[kind]), i))
-    scored.sort(reverse=True)
-    return [i for _, i in scored[:n]]
-
-
-def hardest_queries(table, n=12, scorable_only=True):
-    """The positions of the lowest scoring queries that could be scored."""
-    frame = table.dropna(subset=['ap'])
-    if scorable_only and 'count_gt' in frame.columns:
-        frame = frame[frame['count_gt'] > 0]
-    return [int(i) for i in frame.sort_values('ap').index[:n]]
+    _show(draw, frame=_slider('Frame:', 0, len(ordered) - 1, 0))

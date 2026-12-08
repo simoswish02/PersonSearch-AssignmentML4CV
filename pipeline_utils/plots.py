@@ -24,6 +24,8 @@ from PIL import Image
 
 from reid_utils.plots import PALETTE, _INK, _style, _label_bars
 
+from . import detect
+
 _RIGHT, _WRONG = '#1baf7a', '#e34948'
 _MISSED, _EXTRA, _DUPLICATE = '#2a78d6', '#e34948', '#eda100'
 
@@ -58,44 +60,33 @@ def _frame_path(prw_root, name):
                         name if name.endswith('.jpg') else name + '.jpg')
 
 
-# --- Stage one --------------------------------------------------------------
+# --- Sweeps of the confidence -----------------------------------------------
 
-def plot_detection_curves(sweeps, labels,
-                          title='Detection quality against confidence'):
+def plot_detection_curves(sweep, title='Detection quality'):
     """Recall, precision and gallery size against the confidence threshold."""
     fig, axes = plt.subplots(1, 3, figsize=(16, 4.2))
     panels = (('recall', 'recall [%]', 100),
               ('precision', 'precision [%]', 100),
               ('boxes_per_frame', 'detections per frame', 1))
     for ax, (column, label, scale) in zip(axes, panels):
-        for i, (sweep, name) in enumerate(zip(sweeps, labels)):
-            ax.plot(sweep['conf'], sweep[column] * scale, color=PALETTE[i],
-                    linewidth=2, marker='o', markersize=4, label=name)
+        ax.plot(sweep['conf'], sweep[column] * scale, color=PALETTE[0],
+                linewidth=2, marker='o', markersize=4)
         ax.set_xlabel('confidence threshold')
         ax.set_ylabel(label)
         _style(ax)
-    axes[0].legend(frameon=False, fontsize=9)
     fig.suptitle(title)
     fig.tight_layout()
     return fig
 
 
-# --- The operating point ----------------------------------------------------
-
-def plot_conf_sweep(sweeps, labels, title='mAP and top-1 against confidence'):
+def plot_conf_sweep(sweep, title='mAP and top-1 against confidence'):
     """End-to-end quality against the confidence threshold, best mAP circled."""
     fig, axes = plt.subplots(1, 2, figsize=(13, 4.6))
     for ax, (column, label) in zip(axes, (('mAP', 'mAP [%]'),
                                           ('top1', 'top-1 [%]'))):
-        for i, (sweep, name) in enumerate(zip(sweeps, labels)):
-            ax.plot(sweep['conf'], sweep[column] * 100, color=PALETTE[i],
-                    linewidth=2, marker='o', markersize=4, label=name)
-            if column == 'mAP':
-                best = sweep.loc[sweep['mAP'].idxmax()]
-                ax.plot(best['conf'], best['mAP'] * 100, marker='o',
-                        markersize=11, markerfacecolor='none',
-                        markeredgecolor=PALETTE[i], markeredgewidth=2)
-        ticks = list(sweeps[0]['conf'])
+        ax.plot(sweep['conf'], sweep[column] * 100, color=PALETTE[0],
+                linewidth=2, marker='o', markersize=4)
+        ticks = list(sweep['conf'])
         ax.set_xscale('log')
         ax.set_xticks(ticks, ['%g' % c for c in ticks], rotation=45,
                       fontsize=8)
@@ -103,7 +94,10 @@ def plot_conf_sweep(sweeps, labels, title='mAP and top-1 against confidence'):
         ax.set_xlabel('confidence threshold')
         ax.set_ylabel(label)
         _style(ax)
-    axes[0].legend(frameon=False, fontsize=9, loc='lower left')
+    best = sweep.loc[sweep['mAP'].idxmax()]
+    axes[0].plot(best['conf'], best['mAP'] * 100, marker='o', markersize=11,
+                 markerfacecolor='none', markeredgecolor=PALETTE[0],
+                 markeredgewidth=2)
     fig.suptitle(title)
     fig.tight_layout()
     return fig
@@ -134,120 +128,140 @@ def plot_error_budget(entries, title='Where the error lives'):
     return fig
 
 
+def plot_pipelines(table, title='Accuracy and cost'):
+    """The accuracy and the cost of several pipelines, from cost.comparison."""
+    names = list(table.columns)
+    positions = np.arange(len(names))
+    fig, axes = plt.subplots(1, 4, figsize=(16, 4.2))
+    for ax, row in zip(axes, ('mAP (%)', 'Top-1 (%)')):
+        values = list(table.loc[row])
+        ax.bar(positions, values, width=0.6, color=PALETTE[0], zorder=3)
+        _label_bars(ax, positions, values, '%.2f')
+        ax.set_ylim(0, 110)
+        ax.set_title(row, fontsize=10)
+    for ax, unit in zip(axes[2:], ('GFLOPs per frame', 'ms per frame')):
+        base = np.zeros(len(names))
+        for i, stage in enumerate(('detection', 're-identification')):
+            values = np.asarray(table.loc['%s, %s' % (unit, stage)], float)
+            ax.bar(positions, values, width=0.6, bottom=base,
+                   color=PALETTE[i + 1], label=stage, zorder=3)
+            base += values
+        _label_bars(ax, positions, base, '%.0f')
+        ax.set_ylim(0, 1.15 * base.max())
+        ax.set_title(unit, fontsize=10)
+        ax.legend(frameon=False, fontsize=8)
+    for ax in axes:
+        ax.set_xticks(positions, names, fontsize=9)
+        _style(ax)
+    fig.suptitle(title)
+    fig.tight_layout()
+    return fig
+
+
 # --- Qualitative ------------------------------------------------------------
 
-def plot_ranked_crops(prw_root, queries, records, positions, top_k=8,
-                      aps=None, title='Ranked matches'):
-    """The query crop beside its highest scoring gallery boxes.
+def _query_image(prw_root, queries, position, max_width):
+    """The pixels of one query."""
+    row = queries.index.iloc[position]
+    if queries.crop_dir is not None:
+        return thumbnail(os.path.join(queries.crop_dir, row['crop']),
+                         max_width=max_width)
+    return thumbnail(_frame_path(prw_root, row['frame']),
+                     box=(row['x1'], row['y1'], row['x2'], row['y2']),
+                     max_width=max_width)
 
-    Crops rather than whole scenes: the question a reader asks of this figure
-    is whether the person is the same person, and the crop is what answers it
-    at a twentieth of the file size.
+
+def plot_ranked_crops(prw_root, queries, rows, top_k=8, title='Ranked matches'):
+    """Queries beside their highest scoring boxes, one row per ranking.
+
+    rows lists the rankings as (position of the query, record, score of the
+    query, name of the pipeline), where the name may be empty.
     """
-    fig, axes = plt.subplots(len(positions), top_k + 1,
-                             figsize=(1.45 * (top_k + 1), 3.1 * len(positions)),
+    fig, axes = plt.subplots(len(rows), top_k + 1,
+                             figsize=(1.45 * (top_k + 1), 3.1 * len(rows)),
                              dpi=_RASTER_DPI, squeeze=False)
-    for r, position in enumerate(positions):
-        row = queries.index.iloc[position]
-        record = records[position]
-        if queries.crop_dir is not None:
-            query_image = thumbnail(os.path.join(queries.crop_dir, row['crop']),
-                                    max_width=200)
-        else:
-            query_image = thumbnail(_frame_path(prw_root, row['frame']),
-                                    box=(row['x1'], row['y1'], row['x2'],
-                                         row['y2']), max_width=200)
-        axes[r, 0].imshow(query_image)
-        caption = 'query\nid %d cam %d' % (row['pid'], row['cam'])
-        if aps is not None:
-            caption += '\nAP %.1f%%' % (aps[position] * 100)
-        axes[r, 0].set_title(caption, fontsize=8, color=_INK)
-        axes[r, 0].axis('off')
-
-        for c in range(top_k):
-            ax = axes[r, c + 1]
+    for line, (position, record, ap, name) in zip(axes, rows):
+        query = queries.index.iloc[position]
+        line[0].imshow(_query_image(prw_root, queries, position, 200))
+        line[0].set_title('%squery id %d cam %d\nAP %.1f%%'
+                          % (name + '\n' if name else '', query['pid'],
+                             query['cam'], ap * 100), fontsize=8, color=_INK)
+        line[0].axis('off')
+        for rank, ax in enumerate(line[1:]):
             ax.set_xticks([])
             ax.set_yticks([])
-            if c >= len(record['frames']):
+            if rank >= len(record['frames']):
                 ax.axis('off')
                 continue
-            box = record['boxes'][c]
-            ax.imshow(thumbnail(_frame_path(prw_root, record['frames'][c]),
-                                box=box, max_width=200))
-            correct = bool(record['labels'][c])
-            colour = _RIGHT if correct else _WRONG
+            ax.imshow(thumbnail(_frame_path(prw_root, record['frames'][rank]),
+                                box=record['boxes'][rank], max_width=200))
+            colour = _RIGHT if record['labels'][rank] else _WRONG
             for side in ax.spines.values():
                 side.set_visible(True)
                 side.set_color(colour)
                 side.set_linewidth(3)
-            ax.set_title('%d  %.3f' % (c + 1, record['scores'][c]),
+            ax.set_title('%d  %.3f' % (rank + 1, record['scores'][rank]),
                          fontsize=7, color=colour)
     fig.suptitle(title)
     fig.tight_layout()
     return fig
 
 
-def plot_ranked_scenes(prw_root, queries, records, position, top_k=4,
+def plot_ranked_scenes(prw_root, queries, runs, position, top_k=4,
                        max_width=560, title=None):
-    """The whole frames the top matches came from, with the box drawn on them.
+    """The whole frames the top matches of one query come from.
 
-    This is the paper-style view: the query is inset in the corner of every
-    scene so the reader compares the person against the person, and the box
-    says where in the scene the system looked.
+    runs maps the name of each pipeline to its rankings, one row per pipeline.
+    The query is repeated in the corner of every frame.
     """
-    row = queries.index.iloc[position]
-    record = records[position]
-    shown = min(top_k, len(record['frames']))
-    fig, axes = plt.subplots(1, shown + 1, figsize=(4.2 * (shown + 1), 3.1),
+    query_image = _query_image(prw_root, queries, position, 240)
+    fig, axes = plt.subplots(len(runs), top_k + 1,
+                             figsize=(4.2 * (top_k + 1), 3.1 * len(runs)),
                              dpi=_RASTER_DPI, squeeze=False)
-    axes = axes[0]
-
-    if queries.crop_dir is not None:
-        query_image = thumbnail(os.path.join(queries.crop_dir, row['crop']),
-                                max_width=240)
-    else:
-        query_image = thumbnail(_frame_path(prw_root, row['frame']),
-                                box=(row['x1'], row['y1'], row['x2'],
-                                     row['y2']), max_width=240)
-    axes[0].imshow(query_image)
-    axes[0].set_title('query, id %d, camera %d' % (row['pid'], row['cam']),
-                      fontsize=9, color=PALETTE[0])
-    axes[0].axis('off')
-
-    for c in range(shown):
-        ax = axes[c + 1]
-        path = _frame_path(prw_root, record['frames'][c])
-        with Image.open(path) as im:
-            full_width = im.size[0]
-        image = thumbnail(path, max_width=max_width)
-        scale = image.shape[1] / float(full_width)
-        ax.imshow(image)
-        x1, y1, x2, y2 = (v * scale for v in record['boxes'][c][:4])
-        correct = bool(record['labels'][c])
-        colour = _RIGHT if correct else _WRONG
-        ax.add_patch(patches.Rectangle((x1, y1), x2 - x1, y2 - y1,
-                                       fill=False, edgecolor=colour,
-                                       linewidth=2.5,
-                                       linestyle='-' if correct else '--'))
-        inset = ax.inset_axes([0.72, 0.02, 0.26, 0.42])
-        inset.imshow(query_image)
-        inset.set_xticks([])
-        inset.set_yticks([])
-        for side in inset.spines.values():
-            side.set_color('white')
-            side.set_linewidth(2)
-        ax.set_title('rank %d, score %.3f, %s'
-                     % (c + 1, record['scores'][c],
-                        'correct' if correct else 'wrong'),
-                     fontsize=9, color=colour)
-        ax.axis('off')
+    for line, (name, records) in zip(axes, runs.items()):
+        record = records[position]
+        line[0].imshow(query_image)
+        line[0].set_title(name or 'query', fontsize=9, color=PALETTE[0])
+        for ax in line:
+            ax.axis('off')
+        for rank, ax in enumerate(line[1:]):
+            if rank < len(record['frames']):
+                _draw_match(ax, prw_root, record, rank, query_image, max_width)
     fig.suptitle(title or 'Query %d' % position)
     fig.tight_layout()
     return fig
 
 
-def plot_frame_errors(prw_root, anno, det, parts, max_width=760, title=None):
+def _draw_match(ax, prw_root, record, rank, query_image, max_width):
+    """One ranked frame, with the matched box and the query in the corner."""
+    path = _frame_path(prw_root, record['frames'][rank])
+    with Image.open(path) as im:
+        full_width = im.size[0]
+    image = thumbnail(path, max_width=max_width)
+    scale = image.shape[1] / float(full_width)
+    ax.imshow(image)
+    x1, y1, x2, y2 = (v * scale for v in record['boxes'][rank][:4])
+    correct = bool(record['labels'][rank])
+    colour = _RIGHT if correct else _WRONG
+    ax.add_patch(patches.Rectangle((x1, y1), x2 - x1, y2 - y1, fill=False,
+                                   edgecolor=colour, linewidth=2.5,
+                                   linestyle='-' if correct else '--'))
+    inset = ax.inset_axes([0.72, 0.02, 0.26, 0.42])
+    inset.imshow(query_image)
+    inset.set_xticks([])
+    inset.set_yticks([])
+    for side in inset.spines.values():
+        side.set_color('white')
+        side.set_linewidth(2)
+    ax.set_title('rank %d, score %.3f, %s'
+                 % (rank + 1, record['scores'][rank],
+                    'correct' if correct else 'wrong'),
+                 fontsize=9, color=colour)
+
+
+def plot_frame_errors(prw_root, anno, det, max_width=760):
     """One scene with everything the detector got right and wrong on it."""
+    parts = detect.frame_errors(anno, det)
     path = _frame_path(prw_root, anno['img_name'])
     with Image.open(path) as im:
         full_width = im.size[0]
@@ -277,6 +291,10 @@ def plot_frame_errors(prw_root, anno, det, parts, max_width=760, title=None):
     ax.legend(handles=handles, frameon=False, fontsize=9, ncol=4,
               loc='upper center', bbox_to_anchor=(0.5, -0.02))
     ax.axis('off')
-    ax.set_title(title or anno['img_name'])
+    ax.set_title('%s: %d annotated, %d detected, %d missed, %d duplicate, '
+                 '%d spurious' % (anno['img_name'], len(anno['boxes']),
+                                  len(parts['hit']), len(parts['missed']),
+                                  len(parts['duplicate']),
+                                  len(parts['spurious'])))
     fig.tight_layout()
     return fig
