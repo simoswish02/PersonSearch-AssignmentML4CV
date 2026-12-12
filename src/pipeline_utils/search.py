@@ -217,3 +217,73 @@ def perfect_similarity(gallery, selection, query_anno):
         # Only one box per frame can be correct, so only one scores.
         row[first + hit[:1]] = 1.0
     return row
+
+
+# --- Why a first result is wrong --------------------------------------------
+
+FAILURE_CAUSES = (
+    ('re-identification',
+     'wrong with the annotated boxes too: another person ranked first'),
+    ('spurious box first',
+     'right with the annotated boxes; a box on no annotated person ranked first'),
+    ('person missed',
+     'right with the annotated boxes; no box covers the occurrence ranked first'),
+    ('box cut differently',
+     'right with the annotated boxes; the box on that occurrence ranked lower'),
+)
+
+
+def _covers_annotation(box, annotated):
+    """Whether a box overlaps any annotated box enough for the evaluator."""
+    if not len(annotated):
+        return False
+    annotated = np.asarray(annotated, dtype=np.float32)
+    overlaps = detect.iou_matrix(np.asarray(box, dtype=np.float32)[None, :4],
+                                 annotated)[0]
+    return bool((overlaps >= detect.evaluator_thresholds(annotated)).any())
+
+
+def failure_split(gallery, selection, table, records, gt_table, gt_records):
+    """Assign every query whose first result is wrong to one cause.
+
+    table and records come from rank_all on the boxes of the detector,
+    gt_table and gt_records from rank_all on the annotated boxes, with the same
+    model and queries. A query wrong in both rankings is an error of
+    re-identification. A query wrong only with the boxes of the detector is
+    an error of detection, of one of three kinds, checked in this order: the
+    first result is a box on no annotated person; the occurrence that the
+    annotated ranking puts first is covered by no box of the detector; that
+    occurrence is covered, but its box is ranked lower than the first result.
+
+    Returns one row per wrong query, with its cause.
+    """
+    rows = []
+    for i in np.flatnonzero(table['top1'].to_numpy() == 0):
+        record, gt_record = records[i], gt_records[i]
+        if gt_table['top1'].iloc[i] == 0:
+            cause = 're-identification'
+        else:
+            frame = gallery.position[record['frames'][0]]
+            annotated = gallery.annotations[frame]['boxes']
+            target = gallery.position[gt_record['frames'][0]]
+            first, last = selection.offsets[target], selection.offsets[target + 1]
+            if not _covers_annotation(record['boxes'][0], annotated):
+                cause = 'spurious box first'
+            elif not len(matching_boxes(selection.boxes[first:last],
+                                        gt_record['boxes'][0][:4])):
+                cause = 'person missed'
+            else:
+                cause = 'box cut differently'
+        rows.append({'query': int(table.index[i]), 'cause': cause})
+    return pd.DataFrame(rows, columns=['query', 'cause'])
+
+
+def failure_summary(failures, total):
+    """The number of wrong first results of each cause, out of total queries."""
+    counts = failures['cause'].value_counts()
+    meaning = dict(FAILURE_CAUSES)
+    return pd.DataFrame([
+        {'Cause': cause, 'Queries': int(counts.get(cause, 0)),
+         'Share of all queries (%)': round(100 * counts.get(cause, 0) / total, 2),
+         'Meaning': meaning[cause]}
+        for cause, _ in FAILURE_CAUSES]).set_index('Cause')

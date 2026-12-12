@@ -18,6 +18,13 @@ def pick_examples(table, n=2):
     return ordered[:n] + ordered[middle:middle + n]
 
 
+def random_queries(table, n=3, seed=42):
+    """n queries drawn at random, so that the figure is not chosen by its AP."""
+    import numpy as np
+    picked = np.random.default_rng(seed).choice(len(table), n, replace=False)
+    return [int(table.index[i]) for i in sorted(picked)]
+
+
 def hardest_queries(table, n=6):
     """The n queries with the lowest AP."""
     return [int(i) for i in table.sort_values('ap').index[:n]]

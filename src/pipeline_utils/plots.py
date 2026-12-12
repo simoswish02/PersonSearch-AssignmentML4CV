@@ -151,7 +151,7 @@ def plot_pipelines(table, title='Accuracy and cost'):
         ax.set_title(unit, fontsize=10)
         ax.legend(frameon=False, fontsize=8)
     for ax in axes:
-        ax.set_xticks(positions, names, fontsize=9)
+        ax.set_xticks(positions, names, fontsize=9, rotation=15, ha='right')
         _style(ax)
     fig.suptitle(title)
     fig.tight_layout()

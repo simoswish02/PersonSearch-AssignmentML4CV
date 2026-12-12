@@ -6,12 +6,17 @@ is what lets the notebook run without an accelerator once the predictions have
 been published. A result that is missing and cannot be computed on the current
 machine raises NotCached, which says so in one sentence.
 
-A detector is described by a dictionary with key, remote and imgsz, a Re-ID
-model by one with run, remote and arch. The notebook keeps one of each for
-every pipeline in its configuration.
+A detector is described by a dictionary with key, imgsz and its weights, a
+Re-ID model by one with run, arch and its weights. The weights are a file of
+the HuggingFace repository (remote), or, for the two models that were never
+fine-tuned on PRW, a checkpoint fetched by ultralytics (hub) or a file of the
+PersonViT release attached to the session (local). The notebook keeps every
+model in its configuration, and detector_spec and reid_spec turn an entry into
+the dictionary the functions below take.
 """
 
 import hashlib
+import os
 
 import numpy as np
 
@@ -38,6 +43,46 @@ def _installed(package):
     return importlib.util.find_spec(package) is not None
 
 
+# --- The models -------------------------------------------------------------
+
+def detector_spec(cfg, key):
+    """The description of one detector of the configuration."""
+    return dict(cfg.detectors[key], key=key)
+
+
+def reid_spec(cfg, run):
+    """The description of one Re-ID model of the configuration."""
+    return dict(cfg.reid_models[run], run=run)
+
+
+def _weights_name(spec):
+    """What identifies the weights of a model in a manifest."""
+    for field in ('remote', 'hub', 'local'):
+        if field in spec:
+            return spec[field]
+    raise KeyError('no weights given for %s' % spec)
+
+
+def _detector_weights(cfg, detector):
+    """A local path to the weights of a detector, or the name ultralytics fetches."""
+    if 'hub' in detector:
+        return detector['hub']
+    return experiment.fetch_weights(detector['remote'], str(cfg.weights_dir))
+
+
+def _reid_weights(cfg, spec):
+    """A local path to the weights of a Re-ID model."""
+    if 'local' not in spec:
+        return experiment.fetch_weights(spec['remote'], str(cfg.weights_dir))
+    from reid_utils.dataset import find_dir
+    root = getattr(cfg, 'personvit_root', None) or find_dir([spec['local']])
+    if root is None:
+        raise NotCached('%s needs %s, from the PersonViT release, which is not '
+                        'attached to the session.' % (spec['display'],
+                                                      spec['local']))
+    return os.path.join(root, spec['local'])
+
+
 # --- Stage one --------------------------------------------------------------
 
 def detections(cfg, prw_root, detector, split, frames):
@@ -46,15 +91,14 @@ def detections(cfg, prw_root, detector, split, frames):
     The boxes are stored above a confidence lower than every threshold of
     interest. The checkpoint is downloaded only if the detector has to run.
     """
-    manifest = {'detector': detector['key'], 'weights': detector['remote'],
+    manifest = {'detector': detector['key'], 'weights': _weights_name(detector),
                 'imgsz': detector['imgsz'], 'split': split,
                 'conf': cfg.conf_store, 'iou': cfg.iou_store,
                 'max_det': cfg.max_det, 'frames': len(frames)}
 
     def compute():
         _require(_installed('ultralytics'), 'the detection pass for ' + split)
-        weights = experiment.fetch_weights(detector['remote'],
-                                           str(cfg.weights_dir))
+        weights = _detector_weights(cfg, detector)
         dets = detect.run_detection(
             weights, prw_root, frames, imgsz=detector['imgsz'],
             conf=cfg.conf_store, iou=cfg.iou_store, max_det=cfg.max_det,
@@ -70,34 +114,52 @@ def detections(cfg, prw_root, detector, split, frames):
 
 # --- Stage two --------------------------------------------------------------
 
-def load_reid(cfg, spec, device):
+def load_reid(cfg, spec, device, lazy=False):
     """One Re-ID model with its preprocessing, as the functions below take it.
 
     The model is not needed when the stored embeddings are used, so a missing
-    framework is not an error.
+    framework is not an error. With lazy set, the model is loaded only when a
+    function below has to run it, so a variant whose results are all stored
+    downloads nothing.
     """
-    model, transform = None, None
+    reid = {'spec': spec, 'model': None, 'transform': None, 'device': device}
+    if lazy:
+        reid['pending'] = cfg
+    else:
+        _load(cfg, reid)
+    return reid
+
+
+def _load(cfg, reid):
+    spec = reid['spec']
     try:
         from reid_utils import dataset
         from reid_utils import model as arch
-        weights = experiment.fetch_weights(spec['remote'], str(cfg.weights_dir))
-        model = arch.build_model(spec['arch'], pretrain_path=weights,
-                                 device=device,
+        model = arch.build_model(spec['arch'],
+                                 pretrain_path=_reid_weights(cfg, spec),
+                                 device=reid['device'],
                                  img_size=(cfg.crop_height, cfg.crop_width))
         model.eval()
-        _, transform = dataset.build_transforms(cfg.crop_height, cfg.crop_width)
+        _, reid['transform'] = dataset.build_transforms(cfg.crop_height,
+                                                        cfg.crop_width)
+        reid['model'] = model
         print('%s: %.1f M parameters, embedding dimension %d'
               % (spec['display'], arch.param_stats(model)[0] / 1e6,
                  model.in_planes))
     except ImportError as e:
         print('%s is not loaded (%s): the stored embeddings are used.'
               % (spec['display'], e))
-    return {'spec': spec, 'model': model, 'transform': transform,
-            'device': device}
+
+
+def _model(reid):
+    """The model of a Re-ID description, loaded now if it was left pending."""
+    if reid['model'] is None and 'pending' in reid:
+        _load(reid.pop('pending'), reid)
+    return reid['model']
 
 
 def _reid_manifest(cfg, reid):
-    return {'reid': reid['spec']['run'], 'weights': reid['spec']['remote'],
+    return {'reid': reid['spec']['run'], 'weights': _weights_name(reid['spec']),
             'crop': [cfg.crop_height, cfg.crop_width]}
 
 
@@ -122,7 +184,7 @@ def query_features(cfg, queries, reid):
 
     def compute():
         from . import embed
-        _require(reid['model'] is not None, 'the features of ' + queries.name)
+        _require(_model(reid) is not None, 'the features of ' + queries.name)
         return {'feats': embed.embed_queries(
             reid['model'], queries, reid['transform'],
             batch_size=cfg.reid_batch, device=reid['device'],
@@ -145,7 +207,7 @@ def bank(cfg, prw_root, source, reid, split, frames, dets, padding=0.0):
 
     def compute():
         from . import embed
-        _require(reid['model'] is not None,
+        _require(_model(reid) is not None,
                  'the embeddings of %s on %s' % (source, split))
         counts, feats = embed.embed_detections(
             reid['model'], prw_root, frames, dets, reid['transform'],
@@ -172,11 +234,10 @@ def benchmark(cfg, prw_root, detector, reid, frames, conf, padding):
                     padding=padding)
 
     def compute():
-        _require(reid['model'] is not None and str(reid['device']) != 'cpu',
+        _require(str(reid['device']) != 'cpu' and _model(reid) is not None,
                  'the benchmark of ' + detector['key'])
         from . import cost
-        weights = experiment.fetch_weights(detector['remote'],
-                                           str(cfg.weights_dir))
+        weights = _detector_weights(cfg, detector)
         measured = cost.measure(cfg, prw_root, weights, detector['imgsz'], reid,
                                 frames, conf, padding)
         return dict((k, np.asarray(v, dtype=np.float64))

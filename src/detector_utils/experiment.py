@@ -199,17 +199,30 @@ def hf_upload_file(local_path, remote_name):
         return None
 
 
-def hf_fetch_weights(run_name, dest):
-    """Download a checkpoint from the model repository, if it is there."""
+def hf_fetch_weights(run_name, dest, attempts=3):
+    """Download a checkpoint from the model repository, if it is there.
+
+    None means the run is not on the Hub, and the caller trains it. A checkpoint
+    that is on the Hub but cannot be downloaded raises instead: retraining it
+    would replace a published run with a different one.
+    """
     if not HF.enabled:
         return None
-    from huggingface_hub import hf_hub_download
-    try:
-        path = hf_hub_download(repo_id=HF.repo_id, repo_type='model',
-                               filename=f'{CFG.hf_folder}/{run_name}.pt',
-                               token=HF.token)
-    except Exception:
+    from huggingface_hub import HfApi, hf_hub_download
+    remote = f'{CFG.hf_folder}/{run_name}.pt'
+    if not HfApi(token=HF.token).file_exists(HF.repo_id, remote,
+                                             repo_type='model'):
         return None
+    for attempt in range(1, attempts + 1):
+        try:
+            path = hf_hub_download(repo_id=HF.repo_id, repo_type='model',
+                                   filename=remote, token=HF.token)
+            break
+        except Exception as e:
+            print(f'  download of {remote} failed (attempt {attempt}): {e}')
+    else:
+        raise RuntimeError(f'{remote} is on the Hub but could not be downloaded; '
+                           'the run is not retrained.')
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     shutil.copy2(path, dest)
     print(f'  restored {run_name} from the Hub')

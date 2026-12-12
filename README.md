@@ -72,7 +72,8 @@ This is the environment the notebooks were run in.
 
    | Notebook | Inputs |
    |---|---|
-   | 01, main | [PRW](https://www.kaggle.com/datasets/edoardomerli/prw-person-re-identification-in-the-wild) |
+   | 01 | [PRW](https://www.kaggle.com/datasets/edoardomerli/prw-person-re-identification-in-the-wild) |
+   | main | PRW, [PersonViT weights](https://www.kaggle.com/models/simonerimondi/personvit) (version 4, used only if the results of the zero-shot variant of section 8 are not stored) |
    | 02 | PRW, [CrowdHuman](https://www.kaggle.com/datasets/leducnhuan/crowdhuman) |
    | 03 | PRW, [PersonViT weights](https://www.kaggle.com/models/simonerimondi/personvit) (version 4), [Market-1501](https://www.kaggle.com/datasets/pengcw1/market-1501) (used only by section 3) |
 
@@ -132,7 +133,7 @@ adds, and what training them adds. The notebooks were run with Python 3.12.
 
 ### Interactive Viewers
 
-Sections 9 and 10 of the main notebook contain interactive viewers, which let the user browse the results of
+Sections 8 and 10 of the main notebook contain interactive viewers, which let the user browse the results of
 every query. They are drawn by the running kernel, so **they show nothing in a saved notebook**,
 for example one opened on GitHub or in VS Code without running it. To use them, run the main notebook again, on
 Kaggle for example: the predictions are downloaded and nothing is recomputed. The static figures
