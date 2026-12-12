@@ -1,4 +1,4 @@
-"""EDA utilities for the PRW dataset (PRW_Dataset_EDA.ipynb).
+"""EDA utilities for the PRW dataset (experiments/01_prw_dataset_analysis.ipynb).
 
 Submodules
 ----------

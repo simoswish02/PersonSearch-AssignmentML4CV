@@ -17,26 +17,28 @@ evaluated with the function provided by the course, `eval_search_prw`, unaltered
 
 ```
 .
-|-- 01.PRW_Dataset_EDA.ipynb           exploratory analysis of the dataset
-|-- 02.Detector_Training.ipynb         ablation study of the detector (YOLO26)
-|-- 03.ReIdentificator_Training.ipynb  ablation study of the re-identification model (PersonViT)
-|-- 04.PersonSearch_Pipeline.ipynb     the main notebook: the complete system, inference only
-|-- eda_utils/                         helper code of 01
-|-- training_utils/                    helper code of 02
-|-- reid_utils/                        helper code of 03, also used by 04
-|-- pipeline_utils/                    helper code of 04
-|-- eval_function.py                   the evaluation function provided by the course, unaltered
-|-- requirements.txt                   dependencies for a local run
-|-- assets/                            figures of this README
+|-- main.ipynb                           the main notebook: the complete system and its ablation study, inference only
+|-- experiments/
+|   |-- 01_prw_dataset_analysis.ipynb    exploratory analysis of the dataset
+|   |-- 02_detector_study.ipynb          study of the detector (YOLO26)
+|   |-- 03_reid_study.ipynb              study of the re-identification model (PersonViT)
+|-- src/
+|   |-- eda_utils/                       helper code of 01
+|   |-- detector_utils/                  helper code of 02
+|   |-- reid_utils/                      helper code of 03, also used by main
+|   |-- pipeline_utils/                  helper code of main
+|   |-- eval_function.py                 the evaluation function provided by the course, unaltered
+|-- requirements.txt                     dependencies for a local run
+|-- assets/                              figures of this README
 ```
 
-**`04.PersonSearch_Pipeline.ipynb` is the main notebook** requested by the assignment: it trains
-nothing, loads the two selected models and evaluates the whole system. Notebooks 01 to 03 document
-how the dataset was analysed and how the two models were chosen; they do not need to be run to use
-04.
+**`main.ipynb` is the main notebook** requested by the assignment: it trains nothing, loads the
+selected models and evaluates the whole system. The notebooks in `experiments/` document how the
+dataset was analysed and how the two models were chosen; they do not need to be run to use the
+main notebook.
 
-Each notebook looks for its helper package next to itself, then among the Kaggle inputs, and
-otherwise downloads it from this repository, so a notebook uploaded on its own still runs. Every
+Each notebook looks for its helper package in `src/`, then among the Kaggle inputs, and otherwise
+downloads it from this repository, so a notebook uploaded on its own still runs. Every
 notebook carries its executed outputs, and its first cell holds the student data.
 
 ## Models and Weights
@@ -53,8 +55,8 @@ notebooks download them automatically. No token is needed to read them.
 | PersonViT ViT-Small, last six blocks, triplet loss | re-identification model of the light pipeline | [`reid/lastk_triplet.pth`](https://huggingface.co/simoswish/prw-person-search/blob/main/reid/lastk_triplet.pth) |
 
 The same repository holds the checkpoints of every other run of the two studies, under
-`detector/` and `reid/`, and the predictions of notebook 04 under `pipeline/`. When the
-predictions of a configuration are already published, 04 downloads them instead of recomputing
+`detector/` and `reid/`, and the predictions of the main notebook under `pipeline/`. When the
+predictions of a configuration are already published, the main notebook downloads them instead of recomputing
 them.
 
 ## Execution Instructions
@@ -65,16 +67,16 @@ This is the environment the notebooks were run in.
 
 1. Create a notebook and import the `.ipynb` file with **File -> Import Notebook**. Kaggle
    refuses files larger than about 1 MB, so the outputs may have to be cleared first, for example
-   with `jupyter nbconvert --clear-output --inplace 04.PersonSearch_Pipeline.ipynb`.
+   with `jupyter nbconvert --clear-output --inplace main.ipynb`.
 2. Add the inputs with **Add Input**:
 
    | Notebook | Inputs |
    |---|---|
-   | 01, 04 | [PRW](https://www.kaggle.com/datasets/edoardomerli/prw-person-re-identification-in-the-wild) |
+   | 01, main | [PRW](https://www.kaggle.com/datasets/edoardomerli/prw-person-re-identification-in-the-wild) |
    | 02 | PRW, [CrowdHuman](https://www.kaggle.com/datasets/leducnhuan/crowdhuman) |
    | 03 | PRW, [PersonViT weights](https://www.kaggle.com/models/simonerimondi/personvit) (version 4), [Market-1501](https://www.kaggle.com/datasets/pengcw1/market-1501) (used only by section 3) |
 
-3. In the settings turn **Internet** on and choose the accelerator: **GPU T4** for 03 and 04,
+3. In the settings turn **Internet** on and choose the accelerator: **GPU T4** for 03 and main,
    **GPU T4 x2** for 02. Notebook 01 needs no accelerator.
 4. Optionally add the secrets under **Add-ons -> Secrets**, ticking **Attach to notebook**:
    `HF_TOKEN`, a HuggingFace token with the Write role, to publish weights and predictions, and
@@ -82,7 +84,7 @@ This is the environment the notebooks were run in.
    publishing and tracking disabled.
 5. **Run All**.
 
-A run of 04 on a T4 takes about an hour and a quarter. Notebook 01 takes a few minutes. Training 02
+A run of the main notebook on a T4 takes about an hour and a quarter. Notebook 01 takes a few minutes. Training 02
 and 03 from scratch spans several Kaggle sessions: each phase publishes its checkpoint to the Hub
 and, when run again with the same token, finds it there and skips the training.
 
@@ -122,7 +124,7 @@ adds, and what training them adds. The notebooks were run with Python 3.12.
 
 - PRW is found automatically if it is already in the `kagglehub` cache, and otherwise downloaded
   into `prw_data/`; an existing copy can be given with `prw_root` in the `Config` cell.
-- **04 runs without an accelerator.** Skip its installation cell: the detections, the embeddings
+- **The main notebook runs without an accelerator.** Skip its installation cell: the detections, the embeddings
   and the timings are downloaded from the Hub and every number and figure is reproduced. Most of
   the time is then spent in the evaluation function, about six minutes for each evaluation on the
   test split.
@@ -130,9 +132,9 @@ adds, and what training them adds. The notebooks were run with Python 3.12.
 
 ### Interactive Viewers
 
-Sections 9 and 10 of 04 contain interactive viewers, which let the user browse the results of
+Sections 9 and 10 of the main notebook contain interactive viewers, which let the user browse the results of
 every query. They are drawn by the running kernel, so **they show nothing in a saved notebook**,
-for example one opened on GitHub or in VS Code without running it. To use them, run 04 again, on
+for example one opened on GitHub or in VS Code without running it. To use them, run the main notebook again, on
 Kaggle for example: the predictions are downloaded and nothing is recomputed. The static figures
 of the same sections show the same content.
 
@@ -142,7 +144,7 @@ All figures are on the PRW test split, 2,057 queries against 6,112 frames, measu
 `eval_search_prw`. Every choice was made on a validation split held out from the training frames,
 and the test split was read only after the configuration had been frozen.
 
-### The Person Search System (04)
+### The Person Search System (main)
 
 | System | mAP (%) | Top-1 (%) |
 |---|---|---|
@@ -160,7 +162,7 @@ detection would add about 3 points of mAP, perfect re-identification about 24.
 The best published methods considered reach 62.0 mAP (DiffPS, ICCV 2025) and 92.4 top-1
 (SeqNeXt + GFN, WACV 2023). Both stages of this system were pre-trained on much more pedestrian
 data than most published methods, so the comparison measures the whole system rather than its
-design alone; section 7 of 04 gives the complete table.
+design alone; section 7 of the main notebook gives the complete table.
 
 The light pipeline loses 5.5 points of mAP and runs 2.7 times faster on a T4, 51 ms per frame
 against 140, with about an eighth of the operations.

@@ -297,8 +297,15 @@ def build_loss_and_miner(loss_type, num_classes, embedding_dim):
 
 
 def build_optimiser_and_scheduler(model, lr, wd, steps_per_epoch, epochs,
-                                  warmup_epochs, warmup_factor):
-    """AdamW over the trainable parameters, warm up then cosine, per step.
+                                  warmup_epochs, warmup_factor,
+                                  optimiser='adamw', milestones=None):
+    """The optimiser over the trainable parameters and its per-step schedule.
+
+    The default is the recipe of every PersonViT run: AdamW, a linear warm-up
+    into a cosine decay. The generic baselines follow the recipes published for
+    their initialisation, so the optimiser can also be Adam with coupled weight
+    decay or SGD with momentum, and the decay a step schedule that divides the
+    rate by ten at each epoch in milestones.
 
     The schedule is stepped once per batch rather than once per epoch: with
     twenty epochs over a few hundred batches, a per-epoch cosine is a coarse
@@ -306,17 +313,28 @@ def build_optimiser_and_scheduler(model, lr, wd, steps_per_epoch, epochs,
     batches to benefit from it.
     """
     params = [p for p in model.parameters() if p.requires_grad]
-    optimiser = torch.optim.AdamW(params, lr=lr, weight_decay=wd)
+    if optimiser == 'adamw':
+        opt = torch.optim.AdamW(params, lr=lr, weight_decay=wd)
+    elif optimiser == 'adam':
+        opt = torch.optim.Adam(params, lr=lr, weight_decay=wd)
+    elif optimiser == 'sgd':
+        opt = torch.optim.SGD(params, lr=lr, weight_decay=wd, momentum=0.9)
+    else:
+        raise ValueError('unknown optimiser %s, expected adamw, adam or sgd'
+                         % optimiser)
     total = max(1, steps_per_epoch * epochs)
     warmup = steps_per_epoch * warmup_epochs
+    steps = [steps_per_epoch * m for m in (milestones or ())]
 
     def factor(step):
         if step < warmup and warmup > 0:
             return warmup_factor + (1 - warmup_factor) * step / warmup
+        if milestones:
+            return 0.1 ** sum(step >= s for s in steps)
         progress = (step - warmup) / max(1, total - warmup)
         return 0.5 * (1 + math.cos(math.pi * min(1.0, progress)))
 
-    return optimiser, torch.optim.lr_scheduler.LambdaLR(optimiser, factor)
+    return opt, torch.optim.lr_scheduler.LambdaLR(opt, factor)
 
 
 # --- Training ---------------------------------------------------------------
@@ -365,7 +383,8 @@ def train_one_epoch(model, loader, loss_fn, miner, optimiser, scheduler,
 
 def train_model(model, train_loader, val_query_loader, val_gallery_loader,
                 run_name, loss_type, epochs, lr, wd, warmup_epochs,
-                warmup_factor, phase=''):
+                warmup_factor, phase='', optimiser_name='adamw',
+                milestones=None):
     """Fine-tune one configuration, checkpointing on validation mAP.
 
     Validation runs every epoch. It can afford to: the validation gallery holds
@@ -378,14 +397,16 @@ def train_model(model, train_loader, val_query_loader, val_gallery_loader,
     loss_fn, miner, loss_optimiser = build_loss_and_miner(
         loss_type, num_classes, model.in_planes)
     optimiser, scheduler = build_optimiser_and_scheduler(
-        model, lr, wd, len(train_loader), epochs, warmup_epochs, warmup_factor)
+        model, lr, wd, len(train_loader), epochs, warmup_epochs, warmup_factor,
+        optimiser_name, milestones)
     scaler = torch.amp.GradScaler('cuda', enabled=CFG.use_amp and
                                   torch.cuda.is_available())
 
     tracker = _start_tracking(run_name, phase, dict(
         loss=loss_type, epochs=epochs, lr=lr, weight_decay=wd,
         warmup_epochs=warmup_epochs, num_classes=num_classes,
-        architecture=model.arch))
+        architecture=model.arch, optimiser=optimiser_name,
+        milestones=list(milestones or ())))
 
     history, best = [], {'mAP': -1.0}
     for epoch in range(epochs):
@@ -629,7 +650,7 @@ def profile_model(model, height=256, width=128, batch_size=64):
 def full_eval_and_profile(model_or_path, query_loader, gallery_loader,
                           run_key, display_name='', strategy='', loss='',
                           note='', split='val', arch_name=None,
-                          cross_camera=False):
+                          cross_camera=False, init=None):
     """Evaluate and profile a model, store it in RESULTS and persist.
 
     Idempotent: a key already in the registry is left alone, so re-running the
@@ -663,6 +684,8 @@ def full_eval_and_profile(model_or_path, query_loader, gallery_loader,
     entry.update({'display_name': display_name or run_key,
                   'strategy': strategy, 'loss': loss, 'note': note,
                   'split': split, 'cross_camera': cross_camera,
+                  'arch': getattr(model, 'arch', arch_name),
+                  'init': init or 'person',
                   'aps': aps.tolist(), 'scored': scored.tolist(),
                   'cmc': cmc.tolist() if cmc is not None else None})
     RESULTS[run_key] = entry

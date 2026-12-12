@@ -472,11 +472,18 @@ def select_highres_source(results):
     have no checkpoint of their own, and availability is decided by
     ensure_weights rather than by a bare local check, so a run trained in an
     earlier session is pulled back from the Hub instead of being treated as
-    missing.
+    missing. Runs already trained at a higher resolution are the output of
+    that phase, not its input, so a re-run of the notebook does not seed a
+    second high-resolution run from the first one; control runs, which take no
+    part in the selection, are excluded as well.
     """
     candidates = {}
     for key, entry in results.items():
         if entry.get('split') != 'val' or entry.get('strategy') == 'zero-shot':
+            continue
+        if entry.get('imgsz', CFG.img_size) != CFG.img_size:
+            continue
+        if entry.get('note', '').startswith('Control'):
             continue
         if ensure_weights(key, verbose=False):
             candidates[key] = entry

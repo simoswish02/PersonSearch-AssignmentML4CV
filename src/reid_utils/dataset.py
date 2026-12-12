@@ -377,6 +377,49 @@ def build_transforms(height, width, aggressive=True):
     return train_tf, test_tf
 
 
+class _WithErasing(object):
+    """An albumentations pipeline followed by random erasing on the tensor."""
+
+    def __init__(self, transform, p):
+        from torchvision.transforms import RandomErasing
+        self.transform = transform
+        # Erased pixels take the value 0 of the normalised image, which is the
+        # ImageNet mean colour, with the area and aspect ranges of the method.
+        self.erase = RandomErasing(p=p, scale=(0.02, 0.4), ratio=(0.3, 3.3),
+                                   value=0)
+
+    def __call__(self, image):
+        out = self.transform(image=image)
+        out['image'] = self.erase(out['image'])
+        return out
+
+
+def build_reference_transforms(height, width, pad=10, erasing=0.5):
+    """The training transform of the published re-identification recipes.
+
+    A horizontal flip, a padding of pad pixels followed by a random crop back
+    to the input size, and random erasing (Zhong et al., 2020), as in the
+    strong baseline of Luo et al. (2019) and in TransReID. The generic
+    baselines train with it because it belongs to the recipe their
+    initialisation was published with. Evaluation uses the transform of
+    build_transforms.
+    """
+    import albumentations as A
+    import cv2
+    from albumentations.pytorch import ToTensorV2
+
+    norm = A.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+    base = A.Compose([
+        A.Resize(height, width),
+        A.HorizontalFlip(p=0.5),
+        A.PadIfNeeded(min_height=height + 2 * pad, min_width=width + 2 * pad,
+                      border_mode=cv2.BORDER_CONSTANT, fill=0),
+        A.RandomCrop(height, width),
+        norm, ToTensorV2(),
+    ])
+    return _WithErasing(base, erasing)
+
+
 class CropDataset(object):
     """Crops read from the cache, with their identity, camera and frame.
 

@@ -1,4 +1,4 @@
-"""Helper code for the Re-ID ablation (ReIdentificator_Training.ipynb).
+"""Helper code for the Re-ID study (experiments/03_reid_study.ipynb).
 
 Submodules
 ----------

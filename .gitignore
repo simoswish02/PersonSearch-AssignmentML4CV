@@ -8,9 +8,9 @@ prw_data/
 # VS Code workspace settings, local to this machine
 .vscode/
 
-# Kaggle downloads the executed notebook under its own slug; the deliverable is
-# the numbered copy, replaced by hand after each run.
-04-personsearch-pipeline*.ipynb
+# Executed copies downloaded from Kaggle are kept here until their outputs are
+# merged into the notebooks of the repository.
+kaggle_runs/
 
 # Working notes and extended documentation, not part of the submission
 CLAUDE.md

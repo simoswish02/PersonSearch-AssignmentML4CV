@@ -1,4 +1,4 @@
-"""Helper code for the person search pipeline (04.PersonSearch_Pipeline.ipynb).
+"""Helper code for the person search pipeline (main.ipynb).
 
 Submodules
 ----------
