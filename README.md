@@ -85,7 +85,9 @@ This is the environment the notebooks were run in.
    publishing and tracking disabled.
 5. **Run All**.
 
-A run of the main notebook on a T4 takes about an hour and a quarter. Notebook 01 takes a few minutes. Training 02
+The first run of the main notebook on a T4, which computed the predictions of every variant of
+its ablation study, took about two hours and three quarters; since they are published, a new
+run downloads them instead. Notebook 01 takes a few minutes. Training 02
 and 03 from scratch spans several Kaggle sessions: each phase publishes its checkpoint to the Hub
 and, when run again with the same token, finds it there and skips the training.
 
@@ -153,6 +155,7 @@ and the test split was read only after the configuration had been frozen.
 | with perfect detection | 77.62 | 93.78 |
 | with perfect re-identification | 98.93 | 100.00 |
 | Light pipeline: YOLO26-Small 640 px + PersonViT ViT-Small | 69.09 | 90.57 |
+| Generic weights: YOLO26-Small from COCO + ResNet-50 from ImageNet | 49.18 | 83.71 |
 
 The confidence threshold, 0.02, and the padding of the boxes, none, were chosen on validation.
 Replacing each stage with a perfect one shows that re-identification is the bottleneck: perfect
@@ -163,7 +166,19 @@ detection would add about 3 points of mAP, perfect re-identification about 24.
 The best published methods considered reach 62.0 mAP (DiffPS, ICCV 2025) and 92.4 top-1
 (SeqNeXt + GFN, WACV 2023). Both stages of this system were pre-trained on much more pedestrian
 data than most published methods, so the comparison measures the whole system rather than its
-design alone; section 7 of the main notebook gives the complete table.
+design alone; section 11 of the main notebook gives the complete table. With generic weights in
+both stages the same design reaches 49.18 mAP, within the range of the published methods.
+
+The ablation study of the main notebook replaces one stage at a time and scores every variant
+on the complete system, with a paired 95% interval over the test queries:
+
+- the re-identification model decides the accuracy: its fine-tuning on PRW is worth 16.74
+  points of mAP and its person-specific pre-training 10.14 over ImageNet, while the whole
+  chain of detector choices is worth 10.19;
+- from generic weights to the delivered system the mAP rises by 25.40 points, about 22 of them
+  from the re-identification model;
+- the detector decides the cost: YOLO26-Small at 640 px with the ViT-Base loses 1.50 points
+  and takes about a third of the time.
 
 The light pipeline loses 5.5 points of mAP and runs 2.7 times faster on a T4, 51 ms per frame
 against 140, with about an eighth of the operations.
@@ -176,10 +191,11 @@ against 140, with about an eighth of the operations.
 
 | Model | val mAP@0.5 | test mAP@0.5 | test Recall | Latency |
 |---|---|---|---|---|
-| **YOLO26-Large, full fine-tuning, 1280 px** | **94.37** | **96.87** | **91.65** | 104.4 ms |
-| YOLO26-Large, full fine-tuning, 640 px | 92.49 | 96.61 | 91.63 | 26.2 ms |
-| YOLO26-Small, full fine-tuning, 640 px | 90.52 | 95.75 | 90.46 | 7.0 ms |
-| YOLO26-Small, COCO weights, no training on PRW | 74.14 | 86.28 | 79.41 | 6.0 ms |
+| **YOLO26-Large, full fine-tuning, 1280 px** | **94.37** | **96.87** | **91.65** | 92.1 ms |
+| YOLO26-Large, full fine-tuning, 640 px | 92.49 | 96.61 | 91.63 | 20.6 ms |
+| YOLO26-Small, full fine-tuning, 640 px | 90.52 | 95.75 | 90.46 | 6.8 ms |
+| YOLO26-Small, full fine-tuning from COCO, without CrowdHuman | 84.83 | 90.91 | 83.42 | 6.9 ms |
+| YOLO26-Small, COCO weights, no training on PRW | 74.14 | 86.28 | 79.41 | 6.9 ms |
 
 The study compares an intermediate pre-training on CrowdHuman, full and partial fine-tuning, two
 model scales and three input resolutions. Fine-tuning on PRW is by far the largest effect.
@@ -191,10 +207,12 @@ model scales and three input resolutions. Fine-tuning on PRW is by far the large
 | **PersonViT ViT-Base, last six blocks, triplet loss** | **95.00** | **77.53** | **93.49** |
 | PersonViT ViT-Small, last six blocks, triplet loss | 94.34 | 73.01 | 92.46 |
 | PersonViT ViT-Small, MSMT17 checkpoint, no training on PRW | 85.66 | 55.61 | 90.13 |
+| ViT-Small from ImageNet, full fine-tuning, triplet loss | 90.65 | 62.39 | 89.60 |
+| ResNet-50 from ImageNet, full fine-tuning, triplet loss | 89.55 | 53.75 | 86.97 |
 
 These figures are measured on the annotated crops. The study compares three fine-tuning
 strategies, three metric learning losses and two model scales, all starting from the MSMT17
-checkpoint: PRW and Market-1501 are annotations of the same video, so the Market-1501 checkpoint
+checkpoint, and two baselines trained from ImageNet weights: PRW and Market-1501 are annotations of the same video, so the Market-1501 checkpoint
 has already been trained on many of the PRW test people and was excluded, as section 3 of 03
 shows.
 
