@@ -73,15 +73,17 @@ def fetch_weights(remote_path, dest_dir='weights', token=None, repo_id=None):
 
     The repository is public, so this works with no credentials at all, which
     is what a local run needs. The checkpoints are those selected on validation
-    by the detector and the Re-ID studies.
+    by the detector and the Re-ID studies. A copy already in dest_dir is used
+    as it is, under its published name or with the .pt extension.
     """
     from huggingface_hub import hf_hub_download
     repo_id = repo_id or (CFG.hf_repo_id if CFG else None)
     os.makedirs(dest_dir, exist_ok=True)
     dest = os.path.join(dest_dir, os.path.basename(remote_path))
-    if os.path.exists(dest):
-        print('  %-34s already present' % (os.path.basename(remote_path) + ':'))
-        return dest
+    for local in (dest, os.path.splitext(dest)[0] + '.pt'):
+        if os.path.exists(local):
+            print('  %-34s already present' % (os.path.basename(local) + ':'))
+            return local
     path = hf_hub_download(repo_id=repo_id, repo_type='model',
                            filename=remote_path,
                            token=token or HF.token or False)

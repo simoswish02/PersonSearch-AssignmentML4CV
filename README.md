@@ -224,6 +224,12 @@ checkpoint, and two baselines trained from ImageNet weights: PRW and Market-1501
 has already been trained on many of the PRW test people and was excluded, as section 3 of 03
 shows.
 
+## Use of AI Tools
+
+I used an AI assistant to write and refactor parts of the code, to draft and revise the text of
+the notebooks and of this README, and to check the results and track down errors. I ran the
+experiments, took the design decisions, and am responsible for the whole content.
+
 ## References
 
 - L. Zheng et al. *Person Re-identification in the Wild*. CVPR, 2017. https://arxiv.org/abs/1604.02531
