@@ -54,6 +54,12 @@ notebooks download them automatically. No token is needed to read them.
 | YOLO26-Small, full fine-tuning, 640 px | detector of the reference system | [`detector/small_full_ft.pt`](https://huggingface.co/simoswish/prw-person-search/blob/main/detector/small_full_ft.pt) |
 | PersonViT ViT-Small, last six blocks, triplet loss | re-identification model of the reference system | [`reid/lastk_triplet.pth`](https://huggingface.co/simoswish/prw-person-search/blob/main/reid/lastk_triplet.pth) |
 
+The weights of the two systems are also available as `.pt` files in this
+[OneDrive folder](https://liveunibo-my.sharepoint.com/:f:/g/personal/simone_rimondi5_studio_unibo_it/cgrYENo-KBbiR4j18qQs5R3aEgUDtsG0sLcnXwL1dBzYHMMqZg),
+which requires signing in with a University of Bologna account. They are the same checkpoints.
+Downloading them is optional: when they are placed in a `weights/` folder next to `main.ipynb`,
+the main notebook uses them instead of downloading its own copy.
+
 The same repository holds the checkpoints of every other run of the two studies, under
 `detector/` and `reid/`, and the predictions of the main notebook under `pipeline/`. When the
 predictions of a configuration are already published, the main notebook downloads them instead of recomputing
