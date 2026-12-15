@@ -49,10 +49,10 @@ notebooks download them automatically. No token is needed to read them.
 
 | Model | Role | File |
 |---|---|---|
-| YOLO26-Large, full fine-tuning, 1280 px | detector of the main pipeline | [`detector/detector_best.pt`](https://huggingface.co/simoswish/prw-person-search/blob/main/detector/detector_best.pt) |
-| PersonViT ViT-Base, last six blocks, triplet loss | re-identification model of the main pipeline | [`reid/vit_base_lastk_triplet.pth`](https://huggingface.co/simoswish/prw-person-search/blob/main/reid/vit_base_lastk_triplet.pth) |
-| YOLO26-Small, full fine-tuning, 640 px | detector of the light pipeline | [`detector/small_full_ft.pt`](https://huggingface.co/simoswish/prw-person-search/blob/main/detector/small_full_ft.pt) |
-| PersonViT ViT-Small, last six blocks, triplet loss | re-identification model of the light pipeline | [`reid/lastk_triplet.pth`](https://huggingface.co/simoswish/prw-person-search/blob/main/reid/lastk_triplet.pth) |
+| YOLO26-Large, full fine-tuning, 1280 px | detector of the delivered system | [`detector/detector_best.pt`](https://huggingface.co/simoswish/prw-person-search/blob/main/detector/detector_best.pt) |
+| PersonViT ViT-Base, last six blocks, triplet loss | re-identification model of the delivered system | [`reid/vit_base_lastk_triplet.pth`](https://huggingface.co/simoswish/prw-person-search/blob/main/reid/vit_base_lastk_triplet.pth) |
+| YOLO26-Small, full fine-tuning, 640 px | detector of the reference system | [`detector/small_full_ft.pt`](https://huggingface.co/simoswish/prw-person-search/blob/main/detector/small_full_ft.pt) |
+| PersonViT ViT-Small, last six blocks, triplet loss | re-identification model of the reference system | [`reid/lastk_triplet.pth`](https://huggingface.co/simoswish/prw-person-search/blob/main/reid/lastk_triplet.pth) |
 
 The same repository holds the checkpoints of every other run of the two studies, under
 `detector/` and `reid/`, and the predictions of the main notebook under `pipeline/`. When the
@@ -73,7 +73,7 @@ This is the environment the notebooks were run in.
    | Notebook | Inputs |
    |---|---|
    | 01 | [PRW](https://www.kaggle.com/datasets/edoardomerli/prw-person-re-identification-in-the-wild) |
-   | main | PRW, [PersonViT weights](https://www.kaggle.com/models/simonerimondi/personvit) (version 4, used only if the results of the zero-shot variant of section 8 are not stored) |
+   | main | PRW, [PersonViT weights](https://www.kaggle.com/models/simonerimondi/personvit) (version 4, used only if the results of the zero-shot variant of section 5 are not stored) |
    | 02 | PRW, [CrowdHuman](https://www.kaggle.com/datasets/leducnhuan/crowdhuman) |
    | 03 | PRW, [PersonViT weights](https://www.kaggle.com/models/simonerimondi/personvit) (version 4), [Market-1501](https://www.kaggle.com/datasets/pengcw1/market-1501) (used only by section 3) |
 
@@ -135,7 +135,7 @@ adds, and what training them adds. The notebooks were run with Python 3.12.
 
 ### Interactive Viewers
 
-Sections 8 and 10 of the main notebook contain interactive viewers, which let the user browse the results of
+Sections 7 and 9 of the main notebook contain interactive viewers, which let the user browse the results of
 every query. They are drawn by the running kernel, so **they show nothing in a saved notebook**,
 for example one opened on GitHub or in VS Code without running it. To use them, run the main notebook again, on
 Kaggle for example: the predictions are downloaded and nothing is recomputed. The static figures
@@ -149,41 +149,49 @@ and the test split was read only after the configuration had been frozen.
 
 ### The Person Search System (main)
 
+The main notebook builds two systems with the same configuration, the one selected by the two
+studies: a **reference system** of small models, on which every design choice is ablated, and
+the **delivered system**, which applies the same choices to larger models.
+
 | System | mAP (%) | Top-1 (%) |
 |---|---|---|
-| **Main pipeline: YOLO26-Large 1280 px + PersonViT ViT-Base** | **74.58** | **91.44** |
+| **Delivered system: YOLO26-Large 1280 px + PersonViT ViT-Base** | **74.58** | **91.44** |
 | with perfect detection | 77.62 | 93.78 |
 | with perfect re-identification | 98.93 | 100.00 |
-| Light pipeline: YOLO26-Small 640 px + PersonViT ViT-Small | 69.09 | 90.57 |
-| Generic weights: YOLO26-Small from COCO + ResNet-50 from ImageNet | 49.18 | 83.71 |
+| Reference system: YOLO26-Small 640 px + PersonViT ViT-Small | 69.87 | 90.81 |
+| Generic weights: YOLO26-Small from COCO + ResNet-50 from ImageNet | 50.39 | 84.39 |
 
-The confidence threshold, 0.02, and the padding of the boxes, none, were chosen on validation.
-Replacing each stage with a perfect one shows that re-identification is the bottleneck: perfect
-detection would add about 3 points of mAP, perfect re-identification about 24.
+The confidence threshold and the padding of the boxes were chosen on validation for each system:
+0.02 and no padding for the delivered one, 0.10 and 5% for the reference one. Replacing each
+stage with a perfect one shows that re-identification is the bottleneck: perfect detection would
+add about 3 points of mAP, perfect re-identification about 24.
 
 ![The error of each stage](assets/error_budget.png)
 
 The best published methods considered reach 62.0 mAP (DiffPS, ICCV 2025) and 92.4 top-1
 (SeqNeXt + GFN, WACV 2023). Both stages of this system were pre-trained on much more pedestrian
 data than most published methods, so the comparison measures the whole system rather than its
-design alone; section 11 of the main notebook gives the complete table. With generic weights in
-both stages the same design reaches 49.18 mAP, within the range of the published methods.
+design alone; section 10 of the main notebook gives the complete table. With generic weights in
+both stages the same design reaches 50.39 mAP, within the range of the published methods.
 
-The ablation study of the main notebook replaces one stage at a time and scores every variant
-on the complete system, with a paired 95% interval over the test queries:
+The ablation study of the main notebook changes one model of the reference system at a time
+and scores every variant on the complete system, with a paired 95% interval over the test
+queries:
 
-- the re-identification model decides the accuracy: its fine-tuning on PRW is worth 16.74
-  points of mAP and its person-specific pre-training 10.14 over ImageNet, while the whole
-  chain of detector choices is worth 10.19;
-- from generic weights to the delivered system the mAP rises by 25.40 points, about 22 of them
-  from the re-identification model;
-- the detector decides the cost: YOLO26-Small at 640 px with the ViT-Base loses 1.50 points
-  and takes about a third of the time.
+- the re-identification model decides the accuracy: its fine-tuning on PRW is worth 16.43
+  points of mAP, its pre-training on pedestrians 10.20 over ImageNet, the ViT-Small 8.36 over
+  a ResNet-50 and the triplet loss 7.12 over ArcFace;
+- the choices of the detector are all separated but smaller: its fine-tuning on PRW is worth
+  2.84 points and its pre-training on CrowdHuman 1.36;
+- from generic weights to the reference system the mAP rises by 19.48 points, 18.13 of them
+  from the re-identification model.
 
-The light pipeline loses 5.5 points of mAP and runs 2.7 times faster on a T4, 51 ms per frame
-against 140, with about an eighth of the operations.
+Scaling up to the delivered system adds 4.71 points, 4.08 of them from the ViT-Base. The
+detector decides the cost: YOLO26-Large at 1280 px accounts for three quarters of the
+operations of the delivered system, and the small detector with the ViT-Base keeps 73.85 of
+its 74.58 points with about a quarter of the operations and a third of the time.
 
-![Accuracy and cost of the two pipelines](assets/pipelines.png)
+![Accuracy and cost of four systems](assets/pipelines.png)
 
 ![Ranked matches of four queries](assets/ranked_crops.png)
 

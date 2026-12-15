@@ -62,30 +62,39 @@ def _frame_path(prw_root, name):
 
 # --- Sweeps of the confidence -----------------------------------------------
 
-def plot_detection_curves(sweep, title='Detection quality'):
-    """Recall, precision and gallery size against the confidence threshold."""
+def plot_detection_curves(sweeps, title='Detection quality'):
+    """Recall, precision and gallery size against the confidence threshold.
+
+    sweeps maps the name of each detector to its sweep.
+    """
     fig, axes = plt.subplots(1, 3, figsize=(16, 4.2))
     panels = (('recall', 'recall [%]', 100),
               ('precision', 'precision [%]', 100),
               ('boxes_per_frame', 'detections per frame', 1))
     for ax, (column, label, scale) in zip(axes, panels):
-        ax.plot(sweep['conf'], sweep[column] * scale, color=PALETTE[0],
-                linewidth=2, marker='o', markersize=4)
+        for colour, (name, sweep) in zip(PALETTE, sweeps.items()):
+            ax.plot(sweep['conf'], sweep[column] * scale, color=colour,
+                    linewidth=2, marker='o', markersize=4, label=name)
         ax.set_xlabel('confidence threshold')
         ax.set_ylabel(label)
         _style(ax)
+    axes[0].legend(frameon=False, fontsize=9)
     fig.suptitle(title)
     fig.tight_layout()
     return fig
 
 
-def plot_conf_sweep(sweep, title='mAP and top-1 against confidence'):
-    """End-to-end quality against the confidence threshold, best mAP circled."""
+def plot_conf_sweep(sweeps, title='mAP and top-1 against confidence'):
+    """End-to-end quality against the confidence threshold, best mAP circled.
+
+    sweeps maps the name of each system to its sweep.
+    """
     fig, axes = plt.subplots(1, 2, figsize=(13, 4.6))
     for ax, (column, label) in zip(axes, (('mAP', 'mAP [%]'),
                                           ('top1', 'top-1 [%]'))):
-        ax.plot(sweep['conf'], sweep[column] * 100, color=PALETTE[0],
-                linewidth=2, marker='o', markersize=4)
+        for colour, (name, sweep) in zip(PALETTE, sweeps.items()):
+            ax.plot(sweep['conf'], sweep[column] * 100, color=colour,
+                    linewidth=2, marker='o', markersize=4, label=name)
         ticks = list(sweep['conf'])
         ax.set_xscale('log')
         ax.set_xticks(ticks, ['%g' % c for c in ticks], rotation=45,
@@ -94,10 +103,12 @@ def plot_conf_sweep(sweep, title='mAP and top-1 against confidence'):
         ax.set_xlabel('confidence threshold')
         ax.set_ylabel(label)
         _style(ax)
-    best = sweep.loc[sweep['mAP'].idxmax()]
-    axes[0].plot(best['conf'], best['mAP'] * 100, marker='o', markersize=11,
-                 markerfacecolor='none', markeredgecolor=PALETTE[0],
-                 markeredgewidth=2)
+    for colour, sweep in zip(PALETTE, sweeps.values()):
+        best = sweep.loc[sweep['mAP'].idxmax()]
+        axes[0].plot(best['conf'], best['mAP'] * 100, marker='o',
+                     markersize=11, markerfacecolor='none',
+                     markeredgecolor=colour, markeredgewidth=2)
+    axes[0].legend(frameon=False, fontsize=9)
     fig.suptitle(title)
     fig.tight_layout()
     return fig

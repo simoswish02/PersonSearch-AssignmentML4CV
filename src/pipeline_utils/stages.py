@@ -223,26 +223,35 @@ def bank(cfg, prw_root, source, reid, split, frames, dets, padding=0.0):
 
 # --- Cost -------------------------------------------------------------------
 
-def benchmark(cfg, prw_root, detector, reid, frames, conf, padding):
-    """Size, operations and time per frame of a pipeline, stored once measured.
+def benchmark(cfg, prw_root, systems, frames, device):
+    """Size, operations and time per frame of several systems, stored together.
 
-    The times are those of a GPU, so without one only a stored measurement can
-    be returned.
+    Two sessions do not give the same time for the same model, so the systems
+    to compare are measured in one session and kept in one artefact. The times
+    are those of a GPU, so without one only a stored measurement can be
+    returned. Returns one dictionary of figures per system.
     """
-    manifest = dict(_reid_manifest(cfg, reid), detector=detector['key'],
-                    imgsz=detector['imgsz'], frames=len(frames), conf=conf,
-                    padding=padding)
+    manifest = {'frames': len(frames), 'systems': [
+        dict(_reid_manifest(cfg, system['reid']),
+             detector=system['detector']['key'],
+             detector_weights=_weights_name(system['detector']),
+             imgsz=system['detector']['imgsz'], conf=system['conf'],
+             padding=system['padding']) for system in systems]}
 
     def compute():
-        _require(str(reid['device']) != 'cpu' and _model(reid) is not None,
-                 'the benchmark of ' + detector['key'])
+        _require(str(device) != 'cpu', 'the benchmark of the systems')
         from . import cost
-        weights = _detector_weights(cfg, detector)
-        measured = cost.measure(cfg, prw_root, weights, detector['imgsz'], reid,
-                                frames, conf, padding)
-        return dict((k, np.asarray(v, dtype=np.float64))
-                    for k, v in measured.items())
+        measured = []
+        for system in systems:
+            _require(_model(system['reid']) is not None,
+                     'the benchmark of ' + system['detector']['key'])
+            measured.append(cost.measure(
+                cfg, prw_root, _detector_weights(cfg, system['detector']),
+                system['detector']['imgsz'], system['reid'], frames,
+                system['conf'], system['padding']))
+        return dict((k, np.asarray([m[k] for m in measured], dtype=np.float64))
+                    for k in measured[0])
 
-    stage = 'benchmark_%s_%s' % (detector['key'], reid['spec']['run'])
-    arrays = cache.get_or_compute(stage, manifest, compute)
-    return dict((k, float(v)) for k, v in arrays.items())
+    arrays = cache.get_or_compute('benchmark_systems', manifest, compute)
+    return [dict((k, float(v[i])) for k, v in arrays.items())
+            for i in range(len(systems))]
