@@ -116,9 +116,11 @@ class ResNet50ReID(nn.Module):
 
     The stride of the last stage is set to one, which doubles the resolution of
     the final feature map at no cost in parameters, and the embedding is the
-    batch-normalised global average of that map, with the bias of the
-    normalisation frozen, as in Luo et al. (2019). The ImageNet weights are
-    loaded only when asked for: a trained checkpoint replaces them anyway.
+    batch-normalised global average of that map. The constructor freezes the
+    bias of the normalisation, as in Luo et al. (2019), but every freezing
+    strategy below makes the neck trainable again, so in the runs of the study
+    the bias is trained. The ImageNet weights are loaded only when asked for: a
+    trained checkpoint replaces them anyway.
     """
 
     def __init__(self, imagenet=False, neck_feat='after'):
