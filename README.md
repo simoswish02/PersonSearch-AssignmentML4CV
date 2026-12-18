@@ -32,8 +32,9 @@ evaluated with the function provided by the course, `eval_search_prw`, unaltered
 |-- assets/                              figures of this README
 ```
 
-**`main.ipynb` is the main notebook** requested by the assignment: it trains nothing, loads the
-selected models and evaluates the whole system. The notebooks in `experiments/` document how the
+**`main.ipynb` is the main notebook** requested by the assignment: it trains nothing and
+evaluates the whole system with the selected models. Their predictions are downloaded from
+the Hub when they are already published, and computed only otherwise. The notebooks in `experiments/` document how the
 dataset was analysed and how the two models were chosen; they do not need to be run to use the
 main notebook.
 
@@ -88,7 +89,9 @@ This is the environment the notebooks were run in.
 4. Optionally add the secrets under **Add-ons -> Secrets**, ticking **Attach to notebook**:
    `HF_TOKEN`, a HuggingFace token with the Write role, to publish weights and predictions, and
    `WANDB_API_KEY`, for the training curves of 02 and 03. Without them everything runs, with
-   publishing and tracking disabled.
+   publishing and tracking disabled. With a token, the main notebook looks for its stored
+   predictions in the repository of the token's owner and recomputes what it does not find
+   there: to reproduce the published results, leave `HF_TOKEN` unset.
 5. **Run All**.
 
 The first run of the main notebook on a T4, which computed the predictions of every variant of
@@ -129,7 +132,7 @@ jupyter notebook
 ```
 
 `requirements.txt` is divided into three tiers: what every notebook needs, what running the models
-adds, and what training them adds. The notebooks were run with Python 3.12.
+adds, and what training them adds. The notebooks were run with Python 3.13.
 
 - PRW is found automatically if it is already in the `kagglehub` cache, and otherwise downloaded
   into `prw_data/`; an existing copy can be given with `prw_root` in the `Config` cell.
@@ -150,13 +153,14 @@ of the same sections show the same content.
 ## Results
 
 All figures are on the PRW test split, 2,057 queries against 6,112 frames, measured by
-`eval_search_prw`. Every choice was made on a validation split held out from the training frames,
-and the test split was read only after the configuration had been frozen.
+`eval_search_prw`. Models, thresholds and paddings were selected on a validation split held out
+from the training frames, and no test score was used to select any of them. The design of the
+ablation study was revised after the first test results were known.
 
 ### The Person Search System (main)
 
 The main notebook builds two systems with the same configuration, the one selected by the two
-studies: a **reference system** of small models, on which every design choice is ablated, and
+studies: a **reference system** of small models, on which the main design choices are ablated, and
 the **delivered system**, which applies the same choices to larger models.
 
 | System | mAP (%) | Top-1 (%) |
@@ -165,7 +169,7 @@ the **delivered system**, which applies the same choices to larger models.
 | with perfect detection | 77.62 | 93.78 |
 | with perfect re-identification | 98.93 | 100.00 |
 | Reference system: YOLO26-Small 640 px + PersonViT ViT-Small | 69.87 | 90.81 |
-| Generic weights: YOLO26-Small from COCO + ResNet-50 from ImageNet | 55.72 | 88.77 |
+| Generic weights: YOLO26-Small from COCO + ResNet-50 from ImageNet, both fine-tuned on PRW | 55.72 | 88.77 |
 
 The confidence threshold and the padding of the boxes were chosen on validation for each system:
 0.02 and no padding for the delivered one, 0.10 and 5% for the reference one. Replacing each
@@ -184,13 +188,15 @@ ten points below the reference system.
 
 The ablation study of the main notebook changes one model of the reference system at a time
 and scores every variant on the complete system, with a paired 95% interval over the test
-queries:
+queries. Some rows are measured against another variant rather than the reference system, as
+the tables of the notebook state:
 
 - the re-identification model decides the accuracy: its fine-tuning on PRW is worth 16.43
   points of mAP, its pre-training on pedestrians 9.12 over ImageNet, the triplet loss 7.12
-  over ArcFace and the ViT-Small 3.87 over a ResNet-50, both from ImageNet;
+  over ArcFace at the hyperparameters used, and the ViT-Small 3.87 over a ResNet-50, both
+  from ImageNet with their own recipes;
 - the choices of the detector are all separated but smaller: its fine-tuning on PRW is worth
-  2.84 points and its pre-training on CrowdHuman 1.36;
+  2.84 points over the COCO weights and its pre-training on CrowdHuman 1.36;
 - from generic weights to the reference system the mAP rises by 14.15 points, 12.79 of them
   from the re-identification model.
 
@@ -215,6 +221,9 @@ its 74.58 points with about a quarter of the operations and a third of the time.
 
 The study compares an intermediate pre-training on CrowdHuman, full and partial fine-tuning, two
 model scales and three input resolutions. Fine-tuning on PRW is by far the largest effect.
+The latencies are those of the network alone, measured in 02; the time per frame in the main
+notebook, about 100 ms for the large detector, also includes the preparation of the image and
+of the boxes.
 
 ### The Re-Identification Model (03)
 
