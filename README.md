@@ -165,7 +165,7 @@ the **delivered system**, which applies the same choices to larger models.
 | with perfect detection | 77.62 | 93.78 |
 | with perfect re-identification | 98.93 | 100.00 |
 | Reference system: YOLO26-Small 640 px + PersonViT ViT-Small | 69.87 | 90.81 |
-| Generic weights: YOLO26-Small from COCO + ResNet-50 from ImageNet | 50.39 | 84.39 |
+| Generic weights: YOLO26-Small from COCO + ResNet-50 from ImageNet | 55.72 | 88.77 |
 
 The confidence threshold and the padding of the boxes were chosen on validation for each system:
 0.02 and no padding for the delivered one, 0.10 and 5% for the reference one. Replacing each
@@ -178,18 +178,20 @@ The best published methods considered reach 62.0 mAP (DiffPS, ICCV 2025) and 92.
 (SeqNeXt + GFN, WACV 2023). Both stages of this system were pre-trained on much more pedestrian
 data than most published methods, so the comparison measures the whole system rather than its
 design alone; section 10 of the main notebook gives the complete table. With generic weights in
-both stages the same design reaches 50.39 mAP, within the range of the published methods.
+both stages the same design reaches 55.72 mAP, within the range of the published methods.
+SOLIDER (CVPR 2023), whose backbone is also pre-trained on LUPerson, reaches 59.8 mAP, about
+ten points below the reference system.
 
 The ablation study of the main notebook changes one model of the reference system at a time
 and scores every variant on the complete system, with a paired 95% interval over the test
 queries:
 
 - the re-identification model decides the accuracy: its fine-tuning on PRW is worth 16.43
-  points of mAP, its pre-training on pedestrians 10.20 over ImageNet, the ViT-Small 8.36 over
-  a ResNet-50 and the triplet loss 7.12 over ArcFace;
+  points of mAP, its pre-training on pedestrians 9.12 over ImageNet, the triplet loss 7.12
+  over ArcFace and the ViT-Small 3.87 over a ResNet-50, both from ImageNet;
 - the choices of the detector are all separated but smaller: its fine-tuning on PRW is worth
   2.84 points and its pre-training on CrowdHuman 1.36;
-- from generic weights to the reference system the mAP rises by 19.48 points, 18.13 of them
+- from generic weights to the reference system the mAP rises by 14.15 points, 12.79 of them
   from the re-identification model.
 
 Scaling up to the delivered system adds 4.71 points, 4.08 of them from the ViT-Base. The
@@ -221,12 +223,14 @@ model scales and three input resolutions. Fine-tuning on PRW is by far the large
 | **PersonViT ViT-Base, last six blocks, triplet loss** | **95.00** | **77.53** | **93.49** |
 | PersonViT ViT-Small, last six blocks, triplet loss | 94.34 | 73.01 | 92.46 |
 | PersonViT ViT-Small, MSMT17 checkpoint, no training on PRW | 85.66 | 55.61 | 90.13 |
-| ViT-Small from ImageNet, full fine-tuning, triplet loss | 90.65 | 62.39 | 89.60 |
-| ResNet-50 from ImageNet, full fine-tuning, triplet loss | 89.55 | 53.75 | 86.97 |
+| ViT-Small from ImageNet, full fine-tuning, cross-entropy and triplet (TransReID recipe) | 91.63 | 63.51 | 91.05 |
+| ResNet-50 from ImageNet, full fine-tuning, cross-entropy and triplet (Luo et al. recipe) | 91.93 | 59.47 | 91.35 |
+| ViT-Small from ImageNet, the same recipe with the triplet loss alone | 90.65 | 62.39 | 89.60 |
+| ResNet-50 from ImageNet, the same recipe with the triplet loss alone | 89.55 | 53.75 | 86.97 |
 
 These figures are measured on the annotated crops. The study compares three fine-tuning
 strategies, three metric learning losses and two model scales, all starting from the MSMT17
-checkpoint, and two baselines trained from ImageNet weights: PRW and Market-1501 are annotations of the same video, so the Market-1501 checkpoint
+checkpoint, and two baselines trained from ImageNet weights with published recipes: PRW and Market-1501 are annotations of the same video, so the Market-1501 checkpoint
 has already been trained on many of the PRW test people and was excluded, as section 3 of 03
 shows.
 
