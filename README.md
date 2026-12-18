@@ -32,8 +32,9 @@ evaluated with the function provided by the course, `eval_search_prw`, unaltered
 |-- assets/                              figures of this README
 ```
 
-**`main.ipynb` is the main notebook** requested by the assignment: it trains nothing, loads the
-selected models and evaluates the whole system. The notebooks in `experiments/` document how the
+**`main.ipynb` is the main notebook** requested by the assignment: it trains nothing and
+evaluates the whole system with the selected models. Their predictions are downloaded from
+the Hub when they are already published, and computed only otherwise. The notebooks in `experiments/` document how the
 dataset was analysed and how the two models were chosen; they do not need to be run to use the
 main notebook.
 
@@ -88,7 +89,9 @@ This is the environment the notebooks were run in.
 4. Optionally add the secrets under **Add-ons -> Secrets**, ticking **Attach to notebook**:
    `HF_TOKEN`, a HuggingFace token with the Write role, to publish weights and predictions, and
    `WANDB_API_KEY`, for the training curves of 02 and 03. Without them everything runs, with
-   publishing and tracking disabled.
+   publishing and tracking disabled. With a token, the main notebook looks for its stored
+   predictions in the repository of the token's owner and recomputes what it does not find
+   there: to reproduce the published results, leave `HF_TOKEN` unset.
 5. **Run All**.
 
 The first run of the main notebook on a T4, which computed the predictions of every variant of
@@ -129,7 +132,7 @@ jupyter notebook
 ```
 
 `requirements.txt` is divided into three tiers: what every notebook needs, what running the models
-adds, and what training them adds. The notebooks were run with Python 3.12.
+adds, and what training them adds. The notebooks were run with Python 3.13.
 
 - PRW is found automatically if it is already in the `kagglehub` cache, and otherwise downloaded
   into `prw_data/`; an existing copy can be given with `prw_root` in the `Config` cell.
@@ -156,7 +159,7 @@ and the test split was read only after the configuration had been frozen.
 ### The Person Search System (main)
 
 The main notebook builds two systems with the same configuration, the one selected by the two
-studies: a **reference system** of small models, on which every design choice is ablated, and
+studies: a **reference system** of small models, on which the main design choices are ablated, and
 the **delivered system**, which applies the same choices to larger models.
 
 | System | mAP (%) | Top-1 (%) |
@@ -165,7 +168,7 @@ the **delivered system**, which applies the same choices to larger models.
 | with perfect detection | 77.62 | 93.78 |
 | with perfect re-identification | 98.93 | 100.00 |
 | Reference system: YOLO26-Small 640 px + PersonViT ViT-Small | 69.87 | 90.81 |
-| Generic weights: YOLO26-Small from COCO + ResNet-50 from ImageNet | 50.39 | 84.39 |
+| Generic weights: YOLO26-Small from COCO + ResNet-50 from ImageNet, both fine-tuned on PRW | 55.72 | 88.77 |
 
 The confidence threshold and the padding of the boxes were chosen on validation for each system:
 0.02 and no padding for the delivered one, 0.10 and 5% for the reference one. Replacing each
@@ -178,18 +181,22 @@ The best published methods considered reach 62.0 mAP (DiffPS, ICCV 2025) and 92.
 (SeqNeXt + GFN, WACV 2023). Both stages of this system were pre-trained on much more pedestrian
 data than most published methods, so the comparison measures the whole system rather than its
 design alone; section 10 of the main notebook gives the complete table. With generic weights in
-both stages the same design reaches 50.39 mAP, within the range of the published methods.
+both stages the same design reaches 55.72 mAP, within the range of the published methods.
+SOLIDER (CVPR 2023), whose backbone is also pre-trained on LUPerson, reaches 59.8 mAP, about
+ten points below the reference system.
 
 The ablation study of the main notebook changes one model of the reference system at a time
 and scores every variant on the complete system, with a paired 95% interval over the test
-queries:
+queries. Some rows are measured against another variant rather than the reference system, as
+the tables of the notebook state:
 
 - the re-identification model decides the accuracy: its fine-tuning on PRW is worth 16.43
-  points of mAP, its pre-training on pedestrians 10.20 over ImageNet, the ViT-Small 8.36 over
-  a ResNet-50 and the triplet loss 7.12 over ArcFace;
+  points of mAP, its pre-training on pedestrians 9.12 over ImageNet, the triplet loss 7.12
+  over ArcFace at the hyperparameters used, and the ViT-Small 3.87 over a ResNet-50, both
+  from ImageNet with their own recipes;
 - the choices of the detector are all separated but smaller: its fine-tuning on PRW is worth
-  2.84 points and its pre-training on CrowdHuman 1.36;
-- from generic weights to the reference system the mAP rises by 19.48 points, 18.13 of them
+  2.84 points over the COCO weights and its pre-training on CrowdHuman 1.36;
+- from generic weights to the reference system the mAP rises by 14.15 points, 12.79 of them
   from the re-identification model.
 
 Scaling up to the delivered system adds 4.71 points, 4.08 of them from the ViT-Base. The
@@ -213,6 +220,9 @@ its 74.58 points with about a quarter of the operations and a third of the time.
 
 The study compares an intermediate pre-training on CrowdHuman, full and partial fine-tuning, two
 model scales and three input resolutions. Fine-tuning on PRW is by far the largest effect.
+The latencies are those of the network alone, measured in 02; the time per frame in the main
+notebook, about 100 ms for the large detector, also includes the preparation of the image and
+of the boxes.
 
 ### The Re-Identification Model (03)
 
@@ -221,12 +231,14 @@ model scales and three input resolutions. Fine-tuning on PRW is by far the large
 | **PersonViT ViT-Base, last six blocks, triplet loss** | **95.00** | **77.53** | **93.49** |
 | PersonViT ViT-Small, last six blocks, triplet loss | 94.34 | 73.01 | 92.46 |
 | PersonViT ViT-Small, MSMT17 checkpoint, no training on PRW | 85.66 | 55.61 | 90.13 |
-| ViT-Small from ImageNet, full fine-tuning, triplet loss | 90.65 | 62.39 | 89.60 |
-| ResNet-50 from ImageNet, full fine-tuning, triplet loss | 89.55 | 53.75 | 86.97 |
+| ViT-Small from ImageNet, full fine-tuning, cross-entropy and triplet (TransReID recipe) | 91.63 | 63.51 | 91.05 |
+| ResNet-50 from ImageNet, full fine-tuning, cross-entropy and triplet (Luo et al. recipe) | 91.93 | 59.47 | 91.35 |
+| ViT-Small from ImageNet, the same recipe with the triplet loss alone | 90.65 | 62.39 | 89.60 |
+| ResNet-50 from ImageNet, the same recipe with the triplet loss alone | 89.55 | 53.75 | 86.97 |
 
 These figures are measured on the annotated crops. The study compares three fine-tuning
 strategies, three metric learning losses and two model scales, all starting from the MSMT17
-checkpoint, and two baselines trained from ImageNet weights: PRW and Market-1501 are annotations of the same video, so the Market-1501 checkpoint
+checkpoint, and two baselines trained from ImageNet weights with published recipes: PRW and Market-1501 are annotations of the same video, so the Market-1501 checkpoint
 has already been trained on many of the PRW test people and was excluded, as section 3 of 03
 shows.
 

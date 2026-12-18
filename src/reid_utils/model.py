@@ -6,8 +6,10 @@ four backbone families and a training branch this study never takes. What the
 study actually needs is a transformer, a batch normalisation neck and an
 embedding: with REDUCE_FEAT_DIM false there is no feature reduction layer, with
 DROPOUT_RATE zero the training and evaluation forward paths are numerically
-identical, and the classifier is replaced by an identity because the losses
-come from pytorch-metric-learning rather than from a learnt class matrix.
+identical, and the classifier is replaced by an identity because every loss that
+needs a learnt class matrix keeps it itself: ArcFace inside
+pytorch-metric-learning, the identity classifier of the generic baselines
+inside losses.IdentityTripletLoss.
 
 PersonViT is therefore reimplemented here in a few lines on top of the single
 vendored backbone file, instead of cloning the whole repository. The attribute
@@ -94,10 +96,18 @@ class PersonViT(nn.Module):
         # checkpoint saved from either shape has the same key set.
         self.classifier = nn.Identity()
 
+    def forward_pair(self, x):
+        """Return the features before and after the neck.
+
+        Only the losses that train the two sides of the neck separately need
+        both; see losses.IdentityTripletLoss.
+        """
+        global_feat = self.base(x)
+        return global_feat, self.bottleneck(global_feat)
+
     def forward(self, x):
         """Return the embedding, unnormalised. The caller applies L2."""
-        global_feat = self.base(x)
-        feat = self.bottleneck(global_feat)
+        global_feat, feat = self.forward_pair(x)
         return feat if self.neck_feat == 'after' else global_feat
 
 
@@ -129,10 +139,14 @@ class ResNet50ReID(nn.Module):
         self.bottleneck.bias.requires_grad_(False)
         self.classifier = nn.Identity()
 
+    def forward_pair(self, x):
+        """Return the features before and after the neck."""
+        global_feat = self.base(x).mean(dim=(2, 3))
+        return global_feat, self.bottleneck(global_feat)
+
     def forward(self, x):
         """Return the embedding, unnormalised. The caller applies L2."""
-        global_feat = self.base(x).mean(dim=(2, 3))
-        feat = self.bottleneck(global_feat)
+        global_feat, feat = self.forward_pair(x)
         return feat if self.neck_feat == 'after' else global_feat
 
 
@@ -295,13 +309,6 @@ def unfreeze_last_k(model, k=6):
         p.requires_grad = True
 
 
-FREEZE_STRATEGIES = {
-    'full': unfreeze_all,
-    'partial': freeze_backbone,
-    'lastk': unfreeze_last_k,
-}
-
-
 def param_stats(model):
     """Return the total and the trainable parameter counts."""
     total = sum(p.numel() for p in model.parameters())
@@ -323,11 +330,3 @@ def save_checkpoint(path, model, epoch, results, loss_state=None):
     if loss_state is not None:
         payload['loss_state_dict'] = loss_state
     torch.save(payload, path)
-
-
-def load_checkpoint(path, model, device='cpu', verbose=True):
-    """Restore a checkpoint written by save_checkpoint, return its payload."""
-    payload = torch.load(path, map_location='cpu', weights_only=False)
-    load_pretrained(model, path, verbose=verbose)
-    model.to(device)
-    return payload

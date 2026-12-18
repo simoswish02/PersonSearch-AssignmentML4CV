@@ -1,4 +1,4 @@
-# Dependencies for the four notebooks in this folder.
+# Dependencies for the four notebooks of this repository.
 #
 # On Kaggle and Colab most of these are already present; each notebook installs
 # what it needs in its first code cell. This file is for a local run.
@@ -7,7 +7,7 @@
 
 # --- Tier 1: always needed -------------------------------------------------
 # Reading PRW, every table, every figure. This is the whole dependency list of
-# 01.PRW_Dataset_EDA.ipynb, and of 04.PersonSearch_Pipeline.ipynb whenever the
+# experiments/01_prw_dataset_analysis.ipynb, and of main.ipynb whenever the
 # detections and the embeddings are read from the published cache rather than
 # recomputed.
 numpy>=1.24,<2
@@ -25,7 +25,7 @@ notebook>=7.0
 
 # --- Tier 2: running the models --------------------------------------------
 # Needed only to produce the detections and the embeddings, that is, to run
-# 02, 03, or 04 in inference mode. Install the build of torch that matches the
+# 02, 03, or main in inference mode. Install the build of torch that matches the
 # accelerator: see https://pytorch.org for the correct index URL.
 torch>=2.1
 torchvision>=0.16

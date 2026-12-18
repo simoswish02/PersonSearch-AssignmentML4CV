@@ -12,6 +12,8 @@ model              : the PersonViT module, checkpoint loading with a report
 personvit_backbone : vendored third-party source, the transformer itself. Not
                      written here and not reformatted; see its header for the
                      provenance and for what was changed.
+losses             : the identity and triplet losses of the generic
+                     baselines, written out with tensor operations.
 experiment         : credentials, the results registry and its persistence,
                      the HuggingFace publishing and resume helpers, the
                      training loop, retrieval evaluation, profiling and the
@@ -30,8 +32,8 @@ cell is a call and a comment. Import them explicitly:
     from reid_utils import leakage as leak
     from reid_utils import plots as viz
 
-`dataset` needs numpy, pandas, scipy, PIL, albumentations and tqdm; `model`
-and `personvit_backbone` need only torch; `experiment` adds
+`dataset` needs numpy, pandas, scipy, PIL, albumentations and tqdm; `model`,
+`losses` and `personvit_backbone` need only torch; `experiment` adds
 pytorch-metric-learning and thop, and uses huggingface_hub and wandb only when
 the matching secret is available; `plots` adds matplotlib, and its embedding
 projection also needs scikit-learn; `leakage` needs only pandas and numpy for

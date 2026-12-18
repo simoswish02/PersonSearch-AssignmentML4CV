@@ -35,6 +35,7 @@ import torch
 import torch.nn.functional as F
 from tqdm.auto import tqdm
 
+from . import losses as own_losses
 from . import model as arch
 
 # Registry, populated incrementally and always mutated in place.
@@ -278,16 +279,20 @@ def ensure_weights(run_name, verbose=True):
 
 # --- Losses and optimisation ------------------------------------------------
 
-def build_loss_and_miner(loss_type, num_classes, embedding_dim):
+def build_loss_and_miner(loss_type, num_classes, embedding_dim,
+                         loss_options=None):
     """Return the loss, its optional miner and its optional own optimiser.
 
     Every loss the phases can ask for is implemented here; any other name
     raises a ValueError.
 
-    ArcFace is the odd one out: it owns a weight matrix over the training
-    identities, so it needs an optimiser of its own. That optimiser is stepped
-    through the same gradient scaler as the model, and the loss state travels
-    with the checkpoint.
+    ArcFace owns a weight matrix over the training identities and gets an
+    optimiser of its own, stepped through the same gradient scaler as the
+    model. id_triplet, the objective of the generic baselines written in
+    losses.py, owns an identity classifier too, but trains it with the
+    optimiser and the schedule of the model, as its recipes do; loss_options
+    carries its margin and label smoothing. In both cases the loss state
+    travels with the checkpoint.
     """
     from pytorch_metric_learning import losses as pml_losses
     from pytorch_metric_learning import miners as pml_miners
@@ -306,20 +311,26 @@ def build_loss_and_miner(loss_type, num_classes, embedding_dim):
                                       lr=CFG.arcface_lr,
                                       weight_decay=CFG.arcface_wd)
         return loss, None, optimiser
+    if loss_type == 'id_triplet':
+        loss = own_losses.IdentityTripletLoss(embedding_dim, num_classes,
+                                              **(loss_options or {}))
+        return loss.to(DEVICE), None, None
     raise ValueError('unknown loss %s, expected one of triplet, ntxent, '
-                     'arcface' % loss_type)
+                     'arcface, id_triplet' % loss_type)
 
 
 def build_optimiser_and_scheduler(model, lr, wd, steps_per_epoch, epochs,
                                   warmup_epochs, warmup_factor,
-                                  optimiser='adamw', milestones=None):
+                                  optimiser='adamw', milestones=None,
+                                  extra_params=()):
     """The optimiser over the trainable parameters and its per-step schedule.
 
     The default is the recipe of every PersonViT run: AdamW, a linear warm-up
     into a cosine decay. The generic baselines follow the recipes published for
     their initialisation, so the optimiser can also be Adam with coupled weight
     decay or SGD with momentum, and the decay a step schedule that divides the
-    rate by ten at each epoch in milestones.
+    rate by ten at each epoch in milestones. extra_params are trained along
+    with the model, under the same rate: the identity classifier of a loss.
 
     The schedule is stepped once per batch rather than once per epoch: with
     twenty epochs over a few hundred batches, a per-epoch cosine is a coarse
@@ -327,6 +338,7 @@ def build_optimiser_and_scheduler(model, lr, wd, steps_per_epoch, epochs,
     batches to benefit from it.
     """
     params = [p for p in model.parameters() if p.requires_grad]
+    params += [p for p in extra_params if p.requires_grad]
     if optimiser == 'adamw':
         opt = torch.optim.AdamW(params, lr=lr, weight_decay=wd)
     elif optimiser == 'adam':
@@ -362,6 +374,9 @@ def train_one_epoch(model, loader, loss_fn, miner, optimiser, scheduler,
     boxes, which no metric loss can use: a loss that compares embeddings needs
     to know which pairs are positive, and an unknown identity provides no such
     information. They still serve as gallery distractors at evaluation time.
+
+    A loss marked takes_neck_pair receives the features before and after the
+    neck; every other loss receives the embedding, the feature after it.
     """
     model.train()
     running, seen = 0.0, 0
@@ -378,10 +393,14 @@ def train_one_epoch(model, loader, loss_fn, miner, optimiser, scheduler,
             loss_optimiser.zero_grad(set_to_none=True)
 
         with torch.autocast('cuda', enabled=scaler.is_enabled()):
-            embeddings = model(images)
-            pairs = miner(embeddings, labels) if miner is not None else None
-            loss = (loss_fn(embeddings, labels, pairs) if pairs is not None
-                    else loss_fn(embeddings, labels))
+            if getattr(loss_fn, 'takes_neck_pair', False):
+                before_neck, after_neck = model.forward_pair(images)
+                loss = loss_fn(before_neck, after_neck, labels)
+            else:
+                embeddings = model(images)
+                pairs = miner(embeddings, labels) if miner is not None else None
+                loss = (loss_fn(embeddings, labels, pairs) if pairs is not None
+                        else loss_fn(embeddings, labels))
 
         scaler.scale(loss).backward()
         scaler.step(optimiser)
@@ -398,7 +417,7 @@ def train_one_epoch(model, loader, loss_fn, miner, optimiser, scheduler,
 def train_model(model, train_loader, val_query_loader, val_gallery_loader,
                 run_name, loss_type, epochs, lr, wd, warmup_epochs,
                 warmup_factor, phase='', optimiser_name='adamw',
-                milestones=None):
+                milestones=None, loss_options=None):
     """Fine-tune one configuration, checkpointing on validation mAP.
 
     Validation runs every epoch. It can afford to: the validation gallery holds
@@ -409,10 +428,12 @@ def train_model(model, train_loader, val_query_loader, val_gallery_loader,
     num_classes = len(getattr(train_loader.dataset, 'label_of_pid', {})) or \
         (max(train_loader.dataset.labels) + 1)
     loss_fn, miner, loss_optimiser = build_loss_and_miner(
-        loss_type, num_classes, model.in_planes)
+        loss_type, num_classes, model.in_planes, loss_options)
+    loss_params = list(loss_fn.parameters())
     optimiser, scheduler = build_optimiser_and_scheduler(
         model, lr, wd, len(train_loader), epochs, warmup_epochs, warmup_factor,
-        optimiser_name, milestones)
+        optimiser_name, milestones,
+        extra_params=loss_params if loss_optimiser is None else ())
     scaler = torch.amp.GradScaler('cuda', enabled=CFG.use_amp and
                                   torch.cuda.is_available())
 
@@ -420,7 +441,7 @@ def train_model(model, train_loader, val_query_loader, val_gallery_loader,
         loss=loss_type, epochs=epochs, lr=lr, weight_decay=wd,
         warmup_epochs=warmup_epochs, num_classes=num_classes,
         architecture=model.arch, optimiser=optimiser_name,
-        milestones=list(milestones or ())))
+        milestones=list(milestones or ()), loss_options=loss_options or {}))
 
     history, best = [], {'mAP': -1.0}
     for epoch in range(epochs):
@@ -443,8 +464,7 @@ def train_model(model, train_loader, val_query_loader, val_gallery_loader,
         if metrics['mAP'] > best['mAP']:
             best = dict(metrics)
             best['epoch'] = epoch + 1
-            loss_state = (loss_fn.state_dict()
-                          if loss_optimiser is not None else None)
+            loss_state = loss_fn.state_dict() if loss_params else None
             arch.save_checkpoint(checkpoint_path(run_name), model, epoch + 1,
                                  best, loss_state)
 
