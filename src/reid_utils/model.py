@@ -309,13 +309,6 @@ def unfreeze_last_k(model, k=6):
         p.requires_grad = True
 
 
-FREEZE_STRATEGIES = {
-    'full': unfreeze_all,
-    'partial': freeze_backbone,
-    'lastk': unfreeze_last_k,
-}
-
-
 def param_stats(model):
     """Return the total and the trainable parameter counts."""
     total = sum(p.numel() for p in model.parameters())
@@ -337,11 +330,3 @@ def save_checkpoint(path, model, epoch, results, loss_state=None):
     if loss_state is not None:
         payload['loss_state_dict'] = loss_state
     torch.save(payload, path)
-
-
-def load_checkpoint(path, model, device='cpu', verbose=True):
-    """Restore a checkpoint written by save_checkpoint, return its payload."""
-    payload = torch.load(path, map_location='cpu', weights_only=False)
-    load_pretrained(model, path, verbose=verbose)
-    model.to(device)
-    return payload

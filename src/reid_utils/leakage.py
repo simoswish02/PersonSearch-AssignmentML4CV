@@ -23,7 +23,6 @@ that shows a colliding frame beside the crops Market-1501 took from it.
 import os
 import re
 
-import numpy as np
 import pandas as pd
 
 from .dataset import load_annotation, parse_frame_name
@@ -92,35 +91,6 @@ def build_prw_frame_index(split_frames):
     return pd.DataFrame(rows)
 
 
-def sampling_grid(index):
-    """Describe how each segment was sampled: extent, spacing, regularity.
-
-    Both datasets count frames of the same 25 frames per second video, so the
-    index of a frame means the same thing in each and the two can be compared
-    directly. This table is the check that the indices really do behave like
-    positions in one long recording: the segments should span tens of
-    thousands of frames and advance in a regular step, which is what a fixed
-    sampling rate looks like. The step does not have to agree between the two
-    datasets, and the phase does not have to be constant within a segment;
-    what matters is only that the numbers are commensurable, so that an equal
-    pair of indices means one frame rather than a coincidence.
-    """
-    rows = []
-    for (cam, seq), part in index.groupby(['cam', 'seq']):
-        idx = np.sort(part['fidx'].unique())
-        steps = np.diff(idx)
-        modal = int(np.bincount(steps).argmax()) if len(steps) else 0
-        rows.append({'segment': 'c%ds%d' % (cam, seq),
-                     'frames': len(idx),
-                     'first': int(idx[0]), 'last': int(idx[-1]),
-                     'commonest step': modal,
-                     'steps at that value (%)':
-                         round(100.0 * float(np.mean(steps == modal)), 1)
-                         if len(steps) else 0.0,
-                     'median step': int(np.median(steps)) if len(steps) else 0})
-    return pd.DataFrame(rows).set_index('segment')
-
-
 def frame_collisions(market_index, prw_index):
     """Count the frames, and the crops, the two datasets share.
 
@@ -147,52 +117,6 @@ def frame_collisions(market_index, prw_index):
                      'of those, supervised training crops':
                          int(crops['supervised'].sum())})
     return pd.DataFrame(rows).set_index('PRW split')
-
-
-def segment_overlap(market_index, prw_index):
-    """Break the collisions down by camera and segment."""
-    rows = []
-    segments = sorted(set(zip(prw_index['cam'], prw_index['seq'])) |
-                      set(zip(market_index['cam'], market_index['seq'])))
-    for cam, seq in segments:
-        prw_part = prw_index[(prw_index['cam'] == cam) &
-                             (prw_index['seq'] == seq)]
-        mk_part = market_index[(market_index['cam'] == cam) &
-                               (market_index['seq'] == seq)]
-        shared = set(prw_part['fidx']) & set(mk_part['fidx'])
-        rows.append({'segment': 'c%ds%d' % (cam, seq),
-                     'PRW frames': len(prw_part),
-                     'Market-1501 frames': mk_part['fidx'].nunique(),
-                     'shared frames': len(shared),
-                     'Market-1501 crops there':
-                         int(mk_part['fidx'].isin(shared).sum())})
-    return pd.DataFrame(rows).set_index('segment')
-
-
-def identity_reach(market_index, prw_index, prw_crop_index):
-    """How far Market-1501's supervised identities reach into PRW.
-
-    For every PRW identity, count how many of the frames it appears in are also
-    Market-1501 source frames, and how many of the Market-1501 crops taken from
-    those frames carried identity supervision. It does not prove that a given
-    PRW identity is a given Market-1501 identity, which no public mapping
-    provides, but it bounds how much of PRW a supervised Market-1501 model has
-    already been shown.
-    """
-    shared = set(market_index['frame']) & set(prw_index['frame'])
-    supervised = set(market_index[market_index['supervised']]['frame'])
-    labelled = prw_crop_index[prw_crop_index['pid'] > 0]
-    rows = []
-    for pid, part in labelled.groupby('pid'):
-        frames = set(part['frame'])
-        rows.append({'pid': int(pid), 'frames': len(frames),
-                     'shared with Market-1501': len(frames & shared),
-                     'in a supervised Market-1501 frame':
-                         len(frames & supervised)})
-    table = pd.DataFrame(rows).set_index('pid')
-    table['reach (%)'] = (100.0 * table['in a supervised Market-1501 frame'] /
-                          table['frames']).round(1)
-    return table
 
 
 def collision_examples(market_index, prw_index, split='test', minimum=3):

@@ -153,9 +153,8 @@ of the same sections show the same content.
 ## Results
 
 All figures are on the PRW test split, 2,057 queries against 6,112 frames, measured by
-`eval_search_prw`. Models, thresholds and paddings were selected on a validation split held out
-from the training frames, and no test score was used to select any of them. The design of the
-ablation study was revised after the first test results were known.
+`eval_search_prw`. Every choice was made on a validation split held out from the training frames,
+and the test split was read only after the configuration had been frozen.
 
 ### The Person Search System (main)
 

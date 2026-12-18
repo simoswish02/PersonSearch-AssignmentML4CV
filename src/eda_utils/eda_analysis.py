@@ -74,29 +74,6 @@ def reconcile_official_counts(measured_dfs, official):
     return pd.DataFrame(rows)
 
 
-def id_overlap(df_a, df_b, name_a="a", name_b="b"):
-    """Compare the labelled identity sets of two splits.
-
-    Returns
-    -------
-    dict
-        Identity count of each split, shared count, exclusive counts,
-        Jaccard index and the sorted list of the shared identities.
-    """
-    ids_a = set(df_a.loc[df_a["is_labeled"], "pid"].unique())
-    ids_b = set(df_b.loc[df_b["is_labeled"], "pid"].unique())
-    shared = ids_a & ids_b
-    return {
-        f"ids_{name_a}": len(ids_a),
-        f"ids_{name_b}": len(ids_b),
-        "shared": len(shared),
-        f"only_{name_a}": len(ids_a - ids_b),
-        f"only_{name_b}": len(ids_b - ids_a),
-        "jaccard": round(len(shared) / max(len(ids_a | ids_b), 1), 4),
-        "shared_pids": sorted(shared),
-    }
-
-
 def annotation_key_impact(df):
     """Count what a reader that only knows the box_new key would lose.
 
